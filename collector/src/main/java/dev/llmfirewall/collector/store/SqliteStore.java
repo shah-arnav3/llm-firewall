@@ -17,6 +17,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -217,6 +219,35 @@ public final class SqliteStore implements AutoCloseable {
         } finally {
             connection.setAutoCommit(true);
         }
+    }
+
+    /**
+     * Deletes the events that occurred before {@code cutoff}, with their findings, and the
+     * counters of days before {@code firstDayKept}, then returns the freed pages to the
+     * file system.
+     *
+     * @return the number of events deleted
+     */
+    public synchronized int deleteOlderThan(Instant cutoff, LocalDate firstDayKept) throws SQLException {
+        final int deleted;
+        connection.setAutoCommit(false);
+        try (PreparedStatement events = connection.prepareStatement("DELETE FROM events WHERE occurred_at < ?");
+             PreparedStatement counters = connection.prepareStatement("DELETE FROM coverage_counters WHERE day < ?")) {
+            events.setLong(1, cutoff.toEpochMilli());
+            deleted = events.executeUpdate();
+            counters.setString(1, firstDayKept.toString());
+            counters.executeUpdate();
+            connection.commit();
+        } catch (SQLException ex) {
+            connection.rollback();
+            throw ex;
+        } finally {
+            connection.setAutoCommit(true);
+        }
+        try (Statement s = connection.createStatement()) {
+            s.execute("PRAGMA incremental_vacuum");
+        }
+        return deleted;
     }
 
     @Override
