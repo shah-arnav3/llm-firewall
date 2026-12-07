@@ -22,7 +22,7 @@ import java.util.Set;
  *       <ul>
  *         <li>PII for OUTBOUND segments of every source except MODEL_OUTPUT;</li>
  *         <li>INJECTION for OUTBOUND ATTACHMENT, TOOL_RESULT and UNKNOWN segments,
- *             and SERVER_TOOL_RESULT in either direction; never USER_TYPED;</li>
+ *             and SERVER_TOOL_RESULT in either direction; never USER_TYPED or TELEMETRY;</li>
  *         <li>EXFIL for INBOUND MODEL_OUTPUT.</li>
  *       </ul>
  *       Outbound MODEL_OUTPUT (earlier assistant turns that a client re-sends) gets no
@@ -94,7 +94,7 @@ public final class DetectionEngine {
             out.add(FindingCategory.PII);
         }
         if (source == Source.SERVER_TOOL_RESULT
-            || (segment.direction() == Direction.OUTBOUND && source != Source.USER_TYPED)) {
+            || (segment.direction() == Direction.OUTBOUND && source != Source.USER_TYPED && source != Source.TELEMETRY)) {
             out.add(FindingCategory.INJECTION);
         }
         return out;

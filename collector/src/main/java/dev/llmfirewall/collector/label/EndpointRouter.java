@@ -15,6 +15,8 @@ import java.util.regex.Pattern;
  *  POST claude.ai         /api/organizations/{org}/dust/generate_title_and_branch        generate_title
  *  POST claude.ai         /api/organizations/{org}/conversations/{conv}/wiggle/upload-file  upload
  *  POST api.anthropic.com /v1/messages                                                   messages_api
+ *  POST claude.ai         /api/event_logging/v2/batch                                    telemetry
+ *  POST api.anthropic.com /api/event_logging/v2/batch                                    telemetry
  * </pre>
  * The query string is ignored, hosts and methods ignore case, and a {@code {var}} matches
  * exactly one non-empty segment. Anything else is unknown, with a template that replaces
@@ -31,7 +33,9 @@ public final class EndpointRouter {
         route("title", "claude.ai", "POST", "/api/organizations/{org}/chat_conversations/{conv}/title"),
         route("generate_title", "claude.ai", "POST", "/api/organizations/{org}/dust/generate_title_and_branch"),
         route("upload", "claude.ai", "POST", "/api/organizations/{org}/conversations/{conv}/wiggle/upload-file"),
-        route("messages_api", "api.anthropic.com", "POST", "/v1/messages"));
+        route("messages_api", "api.anthropic.com", "POST", "/v1/messages"),
+        route("telemetry", "claude.ai", "POST", "/api/event_logging/v2/batch"),
+        route("telemetry", "api.anthropic.com", "POST", "/api/event_logging/v2/batch"));
 
     /** A number, a UUID, 16 or more hex digits, or any segment of 8 or more characters with at least two digits. */
     private static final Pattern ID_LIKE = Pattern.compile(

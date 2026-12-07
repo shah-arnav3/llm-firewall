@@ -124,6 +124,12 @@ class DetectionEngineTest {
     }
 
     @Test
+    void telemetryGetsPiiOnly() {
+        assertEquals(List.of("pii"), routedTo(Source.TELEMETRY, Direction.OUTBOUND));
+        assertEquals(List.of(), routedTo(Source.TELEMETRY, Direction.INBOUND));
+    }
+
+    @Test
     void inboundTextOtherThanServerToolResultsGetsNoInjectionScan() {
         assertEquals(List.of(), routedTo(Source.UNKNOWN, Direction.INBOUND));
         assertEquals(List.of(), routedTo(Source.ATTACHMENT, Direction.INBOUND));

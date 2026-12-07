@@ -42,6 +42,13 @@ class EndpointRouterTest {
     }
 
     @Test
+    void routesTheEventLogOnBothHosts() {
+        assertEquals("telemetry", router.route("claude.ai", "POST", "/api/event_logging/v2/batch").name());
+        assertEquals("telemetry", router.route("api.anthropic.com", "POST", "/api/event_logging/v2/batch").name());
+        assertFalse(router.route("evil.example", "POST", "/api/event_logging/v2/batch").known());
+    }
+
+    @Test
     void theMethodHostAndShapeMustAllMatch() {
         assertFalse(router.route("claude.ai", "GET", "/api/organizations/" + ORG + "/chat_conversations/" + CONV + "/completion").known());
         assertFalse(router.route("evil.example", "POST", "/v1/messages").known());
@@ -65,7 +72,7 @@ class EndpointRouterTest {
 
     @Test
     void keepsWordsVersionsAndRpcNames() {
-        for (String path : new String[] {"/api/event_logging/v2/batch", "/v1/code/sessions", "/api/eval/sdk-zAZezfDKGoZuXXKe",
+        for (String path : new String[] {"/api/event_logging/v1/batch", "/v1/code/sessions", "/api/eval/sdk-zAZezfDKGoZuXXKe",
                                          "/claudeai-rpc/anthropic.loupe.api.v1alpha.OrgSurveyService/GetPendingSurvey",
                                          "/api/desktop/features", "/"}) {
             assertEquals(path, router.route("claude.ai", "POST", path).pathTemplate(), path);

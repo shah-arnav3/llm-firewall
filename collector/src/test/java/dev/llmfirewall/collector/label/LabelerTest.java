@@ -78,6 +78,21 @@ class LabelerTest {
     }
 
     @Test
+    void labelsTheAppsEventLogAsTelemetry() throws ParseException {
+        for (String host : List.of("claude.ai", "api.anthropic.com")) {
+            final LabeledExchange labeled = labeler.label(router.route(host, "POST", "/api/event_logging/v2/batch"),
+                json("req", "{\"events\":[{\"event_data\":{\"additional_metadata\":\"eyJhIjoxfQ==\"}}]}"),
+                json("resp", "{\"status\":\"ok\"}"));
+            assertEquals(Labeler.TELEMETRY_ID, labeled.adapterId());
+            assertEquals(List.of(new Segment(Source.TELEMETRY, Direction.OUTBOUND, "eyJhIjoxfQ==",
+                                             "req:$.events[0].event_data.additional_metadata"),
+                                 new Segment(Source.TELEMETRY, Direction.INBOUND, "ok", "resp:$.status")),
+                         labeled.result().segments(), host);
+        }
+        assertEquals(Map.of(), counted(), "a routed endpoint is not UNKNOWN_ENDPOINT");
+    }
+
+    @Test
     void aThrowingAdapterFallsBackAndIsCounted() throws ParseException {
         final Labeler failing = new Labeler(coverage, (endpoint, body) -> {
             throw new IllegalStateException("adapter bug");

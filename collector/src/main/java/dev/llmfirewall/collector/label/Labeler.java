@@ -21,6 +21,8 @@ import java.util.TreeSet;
  *   <li>{@code messages_api}: {@link AnthropicMessagesAdapter}; {@code completion}:
  *       {@link ClaudeAiCompletionAdapter}; {@code title} and {@code generate_title}:
  *       {@link ClaudeAiTitleAdapter}; {@code upload}: {@link ClaudeAiUploadAdapter}.</li>
+ *   <li>{@code telemetry}: every string, as {@link FallbackAdapter} finds them, labeled
+ *       TELEMETRY.</li>
  *   <li>An unrouted endpoint is labeled by {@link FallbackAdapter}, all UNKNOWN, and
  *       counted as UNKNOWN_ENDPOINT[{@code host method template}] when it carried any text.</li>
  *   <li>Each field outside the adapter's schema counts as SCHEMA_DRIFT[{@code adapter part:path}],
@@ -37,6 +39,7 @@ public final class Labeler {
 
     static final String FALLBACK_ID = "fallback@1";
     static final String STATIC_ID = "static@1";
+    static final String TELEMETRY_ID = "telemetry@1";
 
     /** Hosts that serve only the claude.ai app's own JavaScript, CSS and translations. */
     private static final Set<String> STATIC_HOSTS = Set.of("assets-proxy.anthropic.com");
@@ -69,6 +72,14 @@ public final class Labeler {
                 new LabelResult.Attributes(Optional.empty(), false)));
         }
         final String adapterId = adapterId(endpoint);
+        if (adapterId.equals(TELEMETRY_ID)) {
+            final List<Segment> segments = new ArrayList<>();
+            for (Segment s : fallback(endpoint, request, response).result().segments()) {
+                segments.add(new Segment(Source.TELEMETRY, s.direction(), s.text(), s.location()));
+            }
+            return new LabeledExchange(endpoint, TELEMETRY_ID, new LabelResult(List.copyOf(segments), Set.of(),
+                new LabelResult.Attributes(Optional.empty(), false)));
+        }
         if (adapterId.equals(FALLBACK_ID)) {
             final LabeledExchange labeled = fallback(endpoint, request, response);
             if (!labeled.result().segments().isEmpty()) {
@@ -111,6 +122,7 @@ public final class Labeler {
             case "completion" -> ClaudeAiCompletionAdapter.ID + "@" + ClaudeAiCompletionAdapter.VERSION;
             case "title", "generate_title" -> ClaudeAiTitleAdapter.ID + "@" + ClaudeAiTitleAdapter.VERSION;
             case "upload" -> ClaudeAiUploadAdapter.ID + "@" + ClaudeAiUploadAdapter.VERSION;
+            case "telemetry" -> TELEMETRY_ID;
             default -> FALLBACK_ID;
         };
     }

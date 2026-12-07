@@ -13,12 +13,15 @@ package dev.llmfirewall.collector.label;
  *  MODEL_OUTPUT        inbound          -     -           yes
  *  UNKNOWN             outbound         yes   yes         -
  *  UNKNOWN             inbound          -     -           -
+ *  TELEMETRY           outbound         yes   -           -
+ *  TELEMETRY           inbound          -     -           -
  * </pre>
  *
  * Injection is scanned on outbound text because a request is how text enters the
  * model's context; inbound copies are either re-sent (and scanned then) or never reach
  * it. Server tool results are the exception: the server adds them to the context
- * without the client re-sending them, so they are scanned inbound too.
+ * without the client re-sending them, so they are scanned inbound too. Telemetry goes
+ * to the vendor's logs, never to a model, so it is scanned for PII only.
  * <p>
  * Adapters must use USER_TYPED only when they are certain the text was typed by the
  * user. When in doubt, use UNKNOWN, which outbound gets both PII and injection scans.
@@ -35,5 +38,7 @@ public enum Source {
     /** Text the model generated. */
     MODEL_OUTPUT,
     /** Strings in fields no adapter recognizes. They are still scanned. */
-    UNKNOWN
+    UNKNOWN,
+    /** The client's own usage events, sent to the vendor's event log. */
+    TELEMETRY
 }
