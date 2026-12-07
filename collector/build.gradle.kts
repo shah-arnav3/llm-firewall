@@ -34,6 +34,8 @@ dependencies {
     implementation("com.google.re2j:re2j:1.8")
     // HTML in segments, parsed leniently with source positions to find text a browser would hide.
     implementation("org.jsoup:jsoup:1.23.2")
+    // Events and findings, in one local file. Bundles the SQLite library.
+    implementation("org.xerial:sqlite-jdbc:3.54.1.0")
 
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
