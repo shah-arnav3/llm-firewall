@@ -16,10 +16,10 @@ import java.util.Set;
  * @param pathSegments the path split on {@code /}, empty segments dropped
  * @param query        the text between {@code ?} and {@code #}, empty if there is none
  */
-record LinkTarget(String host, List<String> pathSegments, String query) {
+public record LinkTarget(String host, List<String> pathSegments, String query) {
 
     /** @return the target of {@code url}, or empty if it is not an http(s) or {@code //} URL with a host */
-    static Optional<LinkTarget> parse(String url) {
+    public static Optional<LinkTarget> parse(String url) {
         final String lower = url.toLowerCase(Locale.ROOT);
         final int authority = lower.startsWith("https://") ? 8 : lower.startsWith("http://") ? 7 : lower.startsWith("//") ? 2 : -1;
         if (authority < 0) {
