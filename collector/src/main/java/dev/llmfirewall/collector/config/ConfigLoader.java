@@ -20,7 +20,10 @@ import org.yaml.snakeyaml.error.YAMLException;
  *   <li>{@code ipc.socket_dir} is set; a leading {@code ~/} is the user's home;</li>
  *   <li>{@code ipc.socket_name} (default {@code capture.sock}) is a file name, not a path;</li>
  *   <li>the socket path is at most 103 bytes, the macOS limit;</li>
- *   <li>{@code ipc.max_frame_bytes} (default 20 MiB) is a positive integer that fits in an int.</li>
+ *   <li>{@code ipc.max_frame_bytes} (default 20 MiB) is a positive integer that fits in an int;</li>
+ *   <li>the {@code store} section is optional. {@code store.database_path} (default
+ *       {@code ~/Library/Application Support/llm-firewall/llm-firewall.db}) is a string, and
+ *       {@code store.retention_days} (default 90) a positive integer.</li>
  * </ul>
  */
 public final class ConfigLoader {
@@ -28,6 +31,8 @@ public final class ConfigLoader {
     static final int MAX_SOCKET_PATH_BYTES = 103;
     static final String DEFAULT_SOCKET_NAME = "capture.sock";
     static final int DEFAULT_MAX_FRAME_BYTES = 20 << 20;
+    static final String DEFAULT_DATABASE_PATH = "~/Library/Application Support/llm-firewall/llm-firewall.db";
+    static final int DEFAULT_RETENTION_DAYS = 90;
 
     private ConfigLoader() {}
 
@@ -52,7 +57,23 @@ public final class ConfigLoader {
         if (!Integer.valueOf(1).equals(root.get("version"))) {
             throw new ConfigException("version: must be 1");
         }
-        return new CollectorConfig(parseIpc(section(root, "ipc")));
+        final Object store = valueOr(root, "store", Map.of());
+        if (!(store instanceof Map<?, ?> storeMap)) {
+            throw new ConfigException("store: must be a mapping");
+        }
+        return new CollectorConfig(parseIpc(section(root, "ipc")), parseStore(storeMap));
+    }
+
+    private static CollectorConfig.Store parseStore(Map<?, ?> store) {
+        final Object path = valueOr(store, "database_path", DEFAULT_DATABASE_PATH);
+        if (!(path instanceof String rawPath) || rawPath.isEmpty()) {
+            throw new ConfigException("store.database_path: must be a string");
+        }
+        final Object retention = valueOr(store, "retention_days", DEFAULT_RETENTION_DAYS);
+        if (!(retention instanceof Integer retentionDays) || retentionDays <= 0) {
+            throw new ConfigException("store.retention_days: must be a positive integer below 2^31");
+        }
+        return new CollectorConfig.Store(expandTilde(rawPath), retentionDays);
     }
 
     private static CollectorConfig.Ipc parseIpc(Map<?, ?> ipc) {

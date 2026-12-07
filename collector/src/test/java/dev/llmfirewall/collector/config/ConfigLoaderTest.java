@@ -33,12 +33,34 @@ class ConfigLoaderTest {
         assertEquals("capture.sock", cfg.ipc().socketName());
         assertEquals(20 << 20, cfg.ipc().maxFrameBytes());
         assertEquals(cfg.ipc().socketDir().resolve("capture.sock"), cfg.ipc().socketPath());
+        assertEquals(new CollectorConfig.Store(HOME.resolve("Library/Application Support/llm-firewall/llm-firewall.db"), 90),
+                     cfg.store());
     }
 
     @Test
     void appliesDefaults() throws IOException {
         final CollectorConfig cfg = ConfigLoader.load(write("version: 1\nipc:\n  socket_dir: /tmp/run\n"));
         assertEquals(new CollectorConfig.Ipc(Path.of("/tmp/run"), "capture.sock", 20 << 20), cfg.ipc());
+        assertEquals(new CollectorConfig.Store(HOME.resolve("Library/Application Support/llm-firewall/llm-firewall.db"), 90),
+                     cfg.store());
+    }
+
+    @Test
+    void readsTheStoreSection() throws IOException {
+        final CollectorConfig cfg = ConfigLoader.load(write(
+            "version: 1\nipc:\n  socket_dir: /tmp/run\nstore:\n  database_path: ~/x/fw.db\n  retention_days: 7\n"));
+        assertEquals(new CollectorConfig.Store(HOME.resolve("x/fw.db"), 7), cfg.store());
+    }
+
+    @Test
+    void checksTheStoreSection() throws IOException {
+        final String ipc = "version: 1\nipc:\n  socket_dir: /tmp/run\n";
+        assertEquals("store: must be a mapping", failure(ipc + "store: 3\n"));
+        assertEquals("store.database_path: must be a string", failure(ipc + "store:\n  database_path: 5\n"));
+        assertEquals("store.retention_days: must be a positive integer below 2^31",
+                     failure(ipc + "store:\n  retention_days: 0\n"));
+        assertEquals("store.retention_days: must be a positive integer below 2^31",
+                     failure(ipc + "store:\n  retention_days: ninety\n"));
     }
 
     @Test
