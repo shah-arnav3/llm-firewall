@@ -25,10 +25,17 @@ import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -62,6 +69,16 @@ class CollectorTest {
         while (buffer.hasRemaining()) {
             channel.write(buffer);
         }
+    }
+
+    private static List<String> rows(Statement s, String sql) throws SQLException {
+        final List<String> out = new ArrayList<>();
+        try (ResultSet r = s.executeQuery(sql)) {
+            while (r.next()) {
+                out.add(r.getString(1));
+            }
+        }
+        return out;
     }
 
     private static Frame capture(long id, Capture.Builder payload) {
@@ -131,5 +148,16 @@ class CollectorTest {
             assertTrue(collector.logSummary().isEmpty(), "a summary resets the coverage");
         }
         assertTrue(Files.notExists(config.ipc().socketPath()), "close removes the socket");
+        try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + config.store().databasePath());
+             Statement s = db.createStatement()) {
+            assertEquals(List.of("MESSAGE_SENT p 1", "MESSAGE_SENT p 3"),
+                         rows(s, "SELECT type || ' ' || proxy_instance_id || ' ' || capture_id FROM events ORDER BY capture_id"));
+            assertEquals(List.of("EXFIL md_image_query", "INJECTION bidi_control", "INJECTION phrase:ignore_previous",
+                                 "PII email"),
+                         rows(s, "SELECT category || ' ' || subtype FROM findings ORDER BY 1"));
+            assertEquals(List.of("0"), rows(s, "SELECT count(*) FROM findings WHERE masked_preview LIKE '%a@example.com%'"
+                                               + " OR excerpt LIKE '%a@example.com%'"));
+            assertEquals(List.of("4"), rows(s, "SELECT sum(value) FROM coverage_counters WHERE metric = 'CAPTURES_RECEIVED'"));
+        }
     }
 }

@@ -48,10 +48,12 @@ public enum CoverageMetric {
     /** Segments not scanned because the same text was already scanned in that conversation. */
     SEGMENTS_DEDUPLICATED,
     /**
-     * Detector hits after merging; a stand-in until findings are stored [category subtype
-     * source endpoint]. The endpoint is the route name, or {@code unknown}.
+     * Detector hits after merging [category subtype source endpoint]. The endpoint is the
+     * route name, or {@code unknown}.
      */
     DETECTIONS,
     /** Detectors that threw on a segment, which then has no hits from them [detector name]. */
     DETECTOR_FAILURE,
+    /** Exchanges whose events and findings could not be stored, and failed counter flushes. */
+    STORE_FAILURE,
 }

@@ -13,6 +13,8 @@ import dev.llmfirewall.collector.detect.injection.HeuristicPhraseDetector;
 import dev.llmfirewall.collector.detect.injection.HiddenContentDetector;
 import dev.llmfirewall.collector.detect.pii.BuiltinPiiPatterns;
 import dev.llmfirewall.collector.detect.pii.RegexPiiDetector;
+import dev.llmfirewall.collector.event.Event;
+import dev.llmfirewall.collector.event.EventClassifier;
 import dev.llmfirewall.collector.ingest.CaptureReceiver;
 import dev.llmfirewall.collector.ingest.FrameDecoder;
 import dev.llmfirewall.collector.label.EndpointKey;
@@ -27,13 +29,21 @@ import dev.llmfirewall.collector.parse.JsonBodyParser;
 import dev.llmfirewall.collector.parse.ParsedBody;
 import dev.llmfirewall.collector.parse.ParserRegistry;
 import dev.llmfirewall.collector.parse.SseReplyAssembler;
+import dev.llmfirewall.collector.mask.ContentHasher;
+import dev.llmfirewall.collector.mask.ExcerptBuilder;
+import dev.llmfirewall.collector.mask.FindingAssembler;
+import dev.llmfirewall.collector.mask.LinkMasker;
+import dev.llmfirewall.collector.mask.PiiMasker;
 import dev.llmfirewall.collector.parse.SseStreamParser;
+import dev.llmfirewall.collector.store.RetentionJob;
+import dev.llmfirewall.collector.store.SqliteStore;
 import dev.llmfirewall.proto.v1.Capture;
 import dev.llmfirewall.proto.v1.Header;
 import dev.llmfirewall.proto.v1.HttpRequest;
 import dev.llmfirewall.proto.v1.HttpResponse;
 import dev.llmfirewall.proto.v1.ProxyStats;
 import java.io.IOException;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.EnumMap;
@@ -53,9 +63,10 @@ import java.util.stream.Collectors;
  * adapter failures and segments by source), runs the built-in regex PII patterns, the
  * injection phrase heuristics, the hidden-content checks and the exfil link detector
  * over the segments (counting detections by category, subtype, source and endpoint
- * name), records coverage (capture-id gaps and the proxy's own stats), and logs both
- * every {@code summaryInterval} and at close. Parsed bodies, segments and detections are
- * dropped once counted. Log lines hold counts, metric names, media types, failure
+ * name), and stores each exchange's events with their masked findings in SQLite. It
+ * records coverage (capture-id gaps and the proxy's own stats), and logs and stores it
+ * both every {@code summaryInterval} and at close, and deletes stored data past the
+ * retention period. Parsed bodies, segments and detections are dropped once stored. Log lines hold counts, metric names, media types, failure
  * codes, endpoint names, JSON key paths with value types, detector subtypes and
  * segment locations, and proxy instance ids only, never capture content.
  */
@@ -71,6 +82,8 @@ public final class Collector implements AutoCloseable {
     static final int MIN_ENCODED_BLOB_CHARS = 512;
     static final Set<String> EXFIL_ALLOWLISTED_DOMAINS = Set.of("claude.ai", "anthropic.com", "github.com", "wikipedia.org");
     static final int EXFIL_MIN_QUERY_CHARS = 16;
+    /** The schema's limit on a stored excerpt. */
+    static final int EXCERPT_MAX_CHARS = 200;
 
     private static final System.Logger LOG = System.getLogger(Collector.class.getName());
 
@@ -81,6 +94,12 @@ public final class Collector implements AutoCloseable {
     private final SchemaSurvey survey;
     private final Labeler labeler;
     private final DetectionEngine detection;
+    private final EventClassifier classifier = new EventClassifier();
+    private final FindingAssembler assembler;
+    private final CollectorConfig.Store storeConfig;
+    private final Clock clock;
+    private SqliteStore store;
+    private RetentionJob retention;
     private final Duration summaryInterval;
     private final Map<Capture.PayloadCase, Long> captures = new EnumMap<>(Capture.PayloadCase.class);
     private ScheduledExecutorService scheduler;
@@ -93,18 +112,24 @@ public final class Collector implements AutoCloseable {
         this.parsers = new ParserRegistry(new ContentDecoder(MAX_DECODED_BODY_BYTES), json, new SseStreamParser(), coverage);
         this.survey = new SchemaSurvey(json, coverage);
         this.labeler = new Labeler(new AnthropicMessagesAdapter(new SseReplyAssembler(json)), coverage);
+        final RegexPiiDetector pii = new RegexPiiDetector(BuiltinPiiPatterns.select(BuiltinPiiPatterns.allNames()));
         this.detection = new DetectionEngine(
-            List.of(new RegexPiiDetector(BuiltinPiiPatterns.select(BuiltinPiiPatterns.allNames()))),
+            List.of(pii),
             List.of(new HeuristicPhraseDetector(), new HiddenContentDetector(MIN_ENCODED_BLOB_CHARS)),
             List.of(new ExfilLinkDetector(EXFIL_ALLOWLISTED_DOMAINS, EXFIL_MIN_QUERY_CHARS)),
             new SegmentDeduplicator(DEDUP_CACHE_ENTRIES), coverage);
+        final PiiMasker masker = new PiiMasker();
+        this.assembler = new FindingAssembler(masker, new ExcerptBuilder(pii, masker, EXCERPT_MAX_CHARS), new LinkMasker(masker),
+                                              new ContentHasher(), clock);
+        this.storeConfig = config.store();
+        this.clock = clock;
         this.receiver = new CaptureReceiver(config.ipc().socketDir(), config.ipc().socketName(),
                                             new FrameDecoder(config.ipc().maxFrameBytes()),
                                             new CaptureGapTracker(coverage), coverage, new CaptureReceiver.Sink() {
                                                 @Override
                                                 public void capture(String proxyInstanceId, Capture capture) {
                                                     countCapture(capture);
-                                                    parseBodies(capture);
+                                                    process(proxyInstanceId, capture);
                                                 }
 
                                                 @Override
@@ -114,8 +139,16 @@ public final class Collector implements AutoCloseable {
                                             });
     }
 
-    /** Binds the socket and starts receiving. @throws IOException as {@link CaptureReceiver#start()} does */
-    public void start() throws IOException {
+    /**
+     * Opens the store, starts retention, binds the socket and starts receiving.
+     *
+     * @throws IOException  as {@link SqliteStore#open} or {@link CaptureReceiver#start()} does
+     * @throws SQLException as {@link SqliteStore#open} does
+     */
+    public void start() throws IOException, SQLException {
+        store = SqliteStore.open(storeConfig.databasePath());
+        retention = new RetentionJob(store, storeConfig.retentionDays(), clock);
+        retention.start();
         receiver.start();
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> Thread.ofPlatform().daemon().name("summary").unstarted(r));
         scheduler.scheduleAtFixedRate(this::logSummary, summaryInterval.toMillis(), summaryInterval.toMillis(),
@@ -127,9 +160,20 @@ public final class Collector implements AutoCloseable {
         return Map.copyOf(captures);
     }
 
-    /** Logs and resets the coverage counted since the last summary, with the capture totals. */
+    /**
+     * Logs and resets the coverage counted since the last summary, with the capture totals,
+     * and adds it to the stored daily counters.
+     */
     public List<CoverageCounters.Delta> logSummary() {
         final List<CoverageCounters.Delta> deltas = coverage.drain();
+        if (store != null && !deltas.isEmpty()) {
+            try {
+                store.addCounters(deltas);
+            } catch (SQLException e) {
+                coverage.increment(CoverageMetric.STORE_FAILURE);
+                LOG.log(System.Logger.Level.WARNING, "storing coverage counters failed: {0}", e.getClass().getName());
+            }
+        }
         final String counts = captureCounts().entrySet().stream()
             .map(e -> e.getKey().name().toLowerCase() + "=" + e.getValue())
             .sorted()
@@ -142,7 +186,7 @@ public final class Collector implements AutoCloseable {
         return deltas;
     }
 
-    /** Stops receiving, then logs a last summary. */
+    /** Stops receiving, logs and stores a last summary, then closes the store. */
     @Override
     public void close() throws IOException {
         if (scheduler != null) {
@@ -150,9 +194,19 @@ public final class Collector implements AutoCloseable {
         }
         receiver.close();
         logSummary();
+        if (retention != null) {
+            retention.close();
+        }
+        if (store != null) {
+            try {
+                store.close();
+            } catch (SQLException e) {
+                throw new IOException("closing the store", e);
+            }
+        }
     }
 
-    private void parseBodies(Capture capture) {
+    private void process(String proxyInstanceId, Capture capture) {
         if (!capture.hasHttp()) {
             return;
         }
@@ -172,9 +226,19 @@ public final class Collector implements AutoCloseable {
             coverage.increment(CoverageMetric.SEGMENTS_LABELED, segment.source() + " " + segment.direction());
         }
         final String endpointName = endpoint.known() ? endpoint.name() : "unknown";
-        for (Detection d : detection.detect(labeled)) {
+        final List<Detection> detections = detection.detect(labeled);
+        for (Detection d : detections) {
             coverage.increment(CoverageMetric.DETECTIONS,
                                d.category() + " " + d.subtype() + " " + d.segment().source() + " " + endpointName);
+        }
+        try {
+            final List<Event> events = classifier.classify(proxyInstanceId, capture, labeled, requestBody);
+            store.persist(events, assembler.assemble(detections, events));
+        } catch (SQLException | RuntimeException e) {
+            coverage.increment(CoverageMetric.STORE_FAILURE);
+            // The exception class only: a message could quote a stored value.
+            LOG.log(System.Logger.Level.WARNING, "storing capture {0} failed: {1}", capture.getCaptureId(),
+                    e.getClass().getName());
         }
     }
 

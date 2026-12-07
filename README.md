@@ -495,11 +495,14 @@ So far the collector receives the proxy's records on its socket, decodes and par
 the HTTP bodies, labels their text by source, and runs the built-in regex PII
 patterns, the injection phrase heuristics, the hidden-content checks (invisible
 characters, encoded blobs and CSS/HTML-hidden text) and the exfil link detector over
-it. It only counts what it sees: records by
-kind, capture-id gaps, the proxy's own drop and error counters, parse failures,
-unknown endpoints and schema drift, segments by source, and detections by subtype. It
-logs a summary of the counts to stderr every minute and when it stops. It stores
-nothing yet, and the injection classifier is not built.
+it. It stores each exchange's events (metadata only) and its findings (masked
+previews and excerpts, never the matched text) in SQLite at `store.database_path`,
+mode 0600, and deletes them after `store.retention_days`. It also counts what it sees:
+records by kind, capture-id gaps, the proxy's own drop and error counters, parse
+failures, unknown endpoints and schema drift, segments by source, and detections by
+subtype. It logs a summary of the counts to stderr every minute and when it stops, and
+adds them to daily counters in the same database. The injection classifier is not
+built.
 It needs JDK 21 (for example `brew install openjdk@21`); the Gradle wrapper downloads
 Gradle 9.0.0 on first use.
 
@@ -514,8 +517,8 @@ It creates `ipc.socket_dir` (mode 0700) and listens on `ipc.socket_name` there. 
 proxy with `proxy.mode: full` and the same config, and the collector logs `proxy <id>
 connected`. Stop it with Ctrl-C or SIGTERM: its last line is the summary, for example
 `captures received: decrypted=2 http=2 tunnel=1; coverage since last summary:
-CAPTURES_RECEIVED+5`. Exit codes: 2 for a bad command line or config, 3 if the socket
-cannot be set up.
+CAPTURES_RECEIVED+5`. Exit codes: 2 for a bad command line or config, 3 if the database
+or the socket cannot be set up.
 
 ### Running the proxy
 

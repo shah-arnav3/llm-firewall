@@ -5,6 +5,7 @@ import dev.llmfirewall.collector.config.ConfigLoader;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
@@ -17,13 +18,13 @@ import sun.misc.Signal;
  * one line each, with the local time and its UTC offset.
  *
  * <p>Exit codes: 0 after a clean shutdown, 2 for a bad command line or config, 3 if the
- * socket cannot be set up.
+ * database or the socket cannot be set up.
  */
 public final class CollectorMain {
 
     static final int EXIT_OK = 0;
     static final int EXIT_CONFIG = 2;
-    static final int EXIT_SOCKET = 3;
+    static final int EXIT_START = 3;
 
     static final Duration SUMMARY_INTERVAL = Duration.ofSeconds(60);
 
@@ -57,8 +58,8 @@ public final class CollectorMain {
         final Collector collector = new Collector(config, Clock.systemDefaultZone(), SUMMARY_INTERVAL);
         try {
             collector.start();
-        } catch (IOException e) {
-            fail(System.err, "cannot listen for the proxy: " + e.getMessage() + "\n", EXIT_SOCKET);
+        } catch (IOException | SQLException e) {
+            fail(System.err, "cannot start: " + e.getMessage() + "\n", EXIT_START);
             return;
         }
         // Handled here rather than in a shutdown hook: logging's own hook can close the
