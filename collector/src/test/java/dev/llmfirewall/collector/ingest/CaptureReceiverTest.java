@@ -26,9 +26,11 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -45,12 +47,14 @@ class CaptureReceiverTest {
     private Path socketDir;
     private final CoverageCounters coverage = new CoverageCounters(10, Clock.systemDefaultZone());
     private final BlockingQueue<Object> received = new LinkedBlockingQueue<>();
+    private final List<String> captureInstanceIds = new CopyOnWriteArrayList<>();
     private CaptureReceiver receiver;
 
     /** Records every frame; a capture with id 99 blocks until the receiver closes. */
     private final CaptureReceiver.Sink sink = new CaptureReceiver.Sink() {
         @Override
-        public void capture(Capture capture) throws InterruptedException {
+        public void capture(String proxyInstanceId, Capture capture) throws InterruptedException {
+            captureInstanceIds.add(proxyInstanceId);
             received.add(capture);
             if (capture.getCaptureId() == 99) {
                 new CountDownLatch(1).await();
@@ -268,6 +272,7 @@ class CaptureReceiverTest {
             assertEquals(1, ((Capture) next()).getCaptureId());
             second.close();
         }
+        assertEquals(List.of("a", "b"), captureInstanceIds, "each capture comes with its connection's instance id");
         assertFalse(counts().containsKey(CoverageMetric.IPC_PROTOCOL_ERRORS));
     }
 

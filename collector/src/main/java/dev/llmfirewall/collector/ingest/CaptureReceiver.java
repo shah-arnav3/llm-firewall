@@ -63,8 +63,12 @@ public final class CaptureReceiver implements AutoCloseable {
 
     /** Where frames go. Called from one thread at a time. */
     public interface Sink {
-        /** May block; {@link #close()} interrupts it. */
-        void capture(Capture capture) throws InterruptedException;
+        /**
+         * May block; {@link #close()} interrupts it.
+         *
+         * @param proxyInstanceId from the connection's hello. Capture ids count up per instance.
+         */
+        void capture(String proxyInstanceId, Capture capture) throws InterruptedException;
 
         void stats(ProxyStats stats);
     }
@@ -288,7 +292,7 @@ public final class CaptureReceiver implements AutoCloseable {
                 case CAPTURE -> {
                     coverage.increment(CoverageMetric.CAPTURES_RECEIVED);
                     gaps.observe(instanceId, frame.getCapture().getCaptureId());
-                    sink.capture(frame.getCapture());
+                    sink.capture(instanceId, frame.getCapture());
                     return true;
                 }
                 case STATS -> {

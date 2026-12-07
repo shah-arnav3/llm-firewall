@@ -102,7 +102,7 @@ public final class Collector implements AutoCloseable {
                                             new FrameDecoder(config.ipc().maxFrameBytes()),
                                             new CaptureGapTracker(coverage), coverage, new CaptureReceiver.Sink() {
                                                 @Override
-                                                public void capture(Capture capture) {
+                                                public void capture(String proxyInstanceId, Capture capture) {
                                                     countCapture(capture);
                                                     parseBodies(capture);
                                                 }
