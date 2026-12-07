@@ -1,6 +1,8 @@
 package dev.llmfirewall.collector.store;
 
 import dev.llmfirewall.collector.coverage.CoverageCounters;
+import dev.llmfirewall.collector.detect.Finding;
+import dev.llmfirewall.collector.event.Event;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +16,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -29,7 +32,8 @@ import java.util.Set;
  * {@code secure_delete=ON} and {@code foreign_keys=ON}, and create the schema if
  * {@code schema_meta} has no version.
  *
- * <p>Calls are serialized on one connection, so the store is thread-safe.
+ * <p>Each {@link #persist} call is one transaction. Calls are serialized on one
+ * connection, so the store is thread-safe.
  */
 public final class SqliteStore implements AutoCloseable {
 
@@ -117,6 +121,76 @@ public final class SqliteStore implements AutoCloseable {
         try (Statement s = connection.createStatement();
              ResultSet row = s.executeQuery("SELECT value FROM schema_meta WHERE key = 'version'")) {
             return row.next() ? Optional.of(row.getString(1)) : Optional.empty();
+        }
+    }
+
+    /**
+     * Inserts an exchange's events and their findings in one transaction: all or none.
+     *
+     * @throws SQLException if a row is rejected, for example by a CHECK constraint
+     */
+    public synchronized void persist(List<Event> events, List<Finding> findings) throws SQLException {
+        connection.setAutoCommit(false);
+        try (PreparedStatement e = connection.prepareStatement(
+                 "INSERT INTO events (id, occurred_at, type, client_path, host, method, path_template, org_id, conversation_id,"
+                 + " model, status, request_bytes, response_bytes, request_truncated, response_truncated, file_types,"
+                 + " file_bytes, adapter_id, proxy_instance_id, capture_id, connection_id, exchange_index)"
+                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+             PreparedStatement f = connection.prepareStatement(
+                 "INSERT INTO findings (id, event_id, created_at, category, detector, detector_version, subtype, source,"
+                 + " location, score, masked_preview, excerpt, content_sha256)"
+                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            for (Event event : events) {
+                e.setString(1, event.id().toString());
+                e.setLong(2, event.occurredAt().toEpochMilli());
+                e.setString(3, event.type().name());
+                e.setString(4, event.clientPath().name());
+                e.setString(5, event.host());
+                e.setString(6, event.method());
+                e.setString(7, event.pathTemplate());
+                e.setString(8, event.orgId().orElse(null));
+                e.setString(9, event.conversationId().orElse(null));
+                e.setString(10, event.model().orElse(null));
+                e.setInt(11, event.status());
+                e.setLong(12, event.requestBytes());
+                e.setLong(13, event.responseBytes());
+                e.setInt(14, event.requestTruncated() ? 1 : 0);
+                e.setInt(15, event.responseTruncated() ? 1 : 0);
+                if (event.fileTypes().isEmpty()) {
+                    e.setNull(16, Types.VARCHAR);
+                } else {
+                    e.setString(16, String.join(",", event.fileTypes()));
+                }
+                e.setLong(17, event.fileBytes());
+                e.setString(18, event.adapterId());
+                e.setString(19, event.capture().proxyInstanceId());
+                e.setLong(20, event.capture().captureId());
+                e.setLong(21, event.capture().connectionId());
+                e.setInt(22, event.capture().exchangeIndex());
+                e.executeUpdate();
+            }
+            for (Finding finding : findings) {
+                f.setString(1, finding.id().toString());
+                f.setString(2, finding.eventId().toString());
+                f.setLong(3, finding.createdAt().toEpochMilli());
+                f.setString(4, finding.category().name());
+                f.setString(5, finding.detector());
+                f.setInt(6, finding.detectorVersion());
+                f.setString(7, finding.subtype());
+                f.setString(8, finding.source().name());
+                f.setString(9, finding.location());
+                f.setDouble(10, finding.score());
+                f.setString(11, finding.maskedPreview());
+                f.setString(12, finding.excerpt());
+                f.setString(13, finding.contentSha256());
+                f.executeUpdate();
+            }
+            connection.commit();
+        } catch (SQLException ex) {
+            connection.rollback();
+            throw ex;
+        } finally {
+            connection.setAutoCommit(true);
         }
     }
 
