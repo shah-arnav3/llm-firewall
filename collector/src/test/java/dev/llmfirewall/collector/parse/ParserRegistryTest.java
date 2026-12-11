@@ -111,6 +111,16 @@ class ParserRegistryTest {
     }
 
     @Test
+    void anEventStreamOfBinaryIsAFailureNotSilence() {
+        final ParsedBody binary = registry.parseBody(body(new byte[] {0x10, 0x11, 'x'}), "text/event-stream", null, "resp");
+        assertEquals(List.of("sse:not_text"), binary.failures());
+        assertEquals(List.of(), binary.parts());
+        final ParsedBody heartbeat = registry.parseBody(body(": ping\n\n"), "text/event-stream", null, "resp");
+        assertEquals(List.of(), heartbeat.failures(), "a stream of comments has no events but is text");
+        assertEquals(List.of("sse:not_text"), counted(CoverageMetric.PARSE_FAILURE));
+    }
+
+    @Test
     void anOmittedOrEmptyBodyGivesNothing() {
         assertEquals(ParsedBody.EMPTY, registry.parseBody(Body.newBuilder().setOmitted(true).setTotalBytes(9).build(),
                                                           "application/json", null, "req"));

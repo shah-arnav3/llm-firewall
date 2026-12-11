@@ -26,6 +26,8 @@ import java.util.Locale;
  *       decoded tree. A Connect stream cut inside a frame is incomplete. The claude.ai
  *       app labels its Connect reply stream {@code text/event-stream}, so an event
  *       stream that starts with a Connect frame header is read as one too.</li>
+ *   <li>An event stream that yields no events and holds control characters is some
+ *       other binary format: it fails with {@code sse:not_text}, so it is not missed silently.</li>
  *   <li>anything else: one BINARY_SKIPPED part, counted as BODY_SKIPPED[media type]
  *       (or {@code <none>} with no Content-Type).</li>
  * </ul>
@@ -92,7 +94,11 @@ public final class ParserRegistry {
             part = new ParsedPart(ParsedPart.Kind.JSON, location, mediaType, result.tree(), null, null);
             incomplete |= !result.complete();
         } else if (mediaType.equals("text/event-stream")) {
-            part = new ParsedPart(ParsedPart.Kind.SSE_STREAM, location, mediaType, null, null, sse.events(decoded.data()));
+            final List<SseStreamParser.SseEvent> events = sse.events(decoded.data());
+            if (events.isEmpty() && hasControlBytes(decoded.data())) {
+                return failed("sse:not_text", incomplete);
+            }
+            part = new ParsedPart(ParsedPart.Kind.SSE_STREAM, location, mediaType, null, null, events);
         } else if (mediaType.startsWith("text/")) {
             part = new ParsedPart(ParsedPart.Kind.TEXT, location, mediaType, null,
                                   new String(decoded.data(), StandardCharsets.UTF_8), null);
@@ -140,6 +146,16 @@ public final class ParserRegistry {
             }
         }
         return new ParsedBody(List.copyOf(parts), List.copyOf(failures), incomplete || !result.complete());
+    }
+
+    /** Whether any byte is a control character other than tab, newline and carriage return. */
+    private static boolean hasControlBytes(byte[] data) {
+        for (byte b : data) {
+            if ((b >= 0 && b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7F) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isText(String mediaType, byte[] data) {
