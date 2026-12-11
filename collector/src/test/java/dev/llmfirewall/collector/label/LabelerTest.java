@@ -79,7 +79,7 @@ class LabelerTest {
 
     @Test
     void aRoutedEndpointWithoutAnAdapterIsLabeledLikeAnUnknownOne() throws ParseException {
-        final String path = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PerformAction";
+        final String path = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PrepareSend";
         final LabeledExchange labeled = labeler.label(router.route("claude.ai", "POST", path),
                                                       json("req", "{\"f1\":\"hi\"}"), ParsedBody.EMPTY);
         assertEquals(Labeler.FALLBACK_ID, labeled.adapterId());
@@ -88,12 +88,14 @@ class LabelerTest {
     }
 
     @Test
-    void routesTheConversationStreamToItsAdapter() throws ParseException {
+    void routesTheConversationRpcMethodsToTheirAdapters() throws ParseException {
         final String path = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline";
         final LabeledExchange labeled = labeler.label(router.route("claude.ai", "POST", path), ParsedBody.EMPTY,
             json("resp", "[{\"f1\":{\"f1\":{\"f4\":{\"f1\":\"m\",\"f4\":2},"
                          + "\"f5\":{\"f1\":\"b\",\"f2\":\"m\",\"f10\":{\"f1\":2},\"f9\":\"reply\"}}}}]"));
         assertEquals("claude-ai.timeline@1", labeled.adapterId());
+        assertEquals("claude-ai.send@1", labeler.label(router.route("claude.ai", "POST", path.replace("StreamTimeline", "PerformAction")),
+                                                       ParsedBody.EMPTY, ParsedBody.EMPTY).adapterId());
         assertEquals(List.of(Source.MODEL_OUTPUT), labeled.result().segments().stream()
             .filter(s -> s.text().equals("reply")).map(Segment::source).toList());
         assertEquals(Map.of(), counted());
