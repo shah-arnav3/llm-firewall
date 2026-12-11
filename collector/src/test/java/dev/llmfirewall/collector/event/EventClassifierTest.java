@@ -5,9 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.llmfirewall.collector.label.Direction;
 import dev.llmfirewall.collector.label.EndpointRouter;
 import dev.llmfirewall.collector.label.LabelResult;
 import dev.llmfirewall.collector.label.LabeledExchange;
+import dev.llmfirewall.collector.label.Segment;
+import dev.llmfirewall.collector.label.Source;
 import dev.llmfirewall.collector.parse.ParsedBody;
 import dev.llmfirewall.collector.parse.ParsedPart;
 import dev.llmfirewall.proto.v1.Body;
@@ -89,6 +92,22 @@ class EventClassifierTest {
                 labeled("api.anthropic.com", "POST", "/v1/messages", Optional.empty()), ParsedBody.EMPTY);
             assertEquals(List.of(EventType.MESSAGE_SENT), types(events));
         }
+    }
+
+    @Test
+    void theAppsSendAndStreamAreClassifiedByWhatTheyCarried() {
+        final String rpc = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/";
+        final List<List<EventType>> out = new java.util.ArrayList<>();
+        for (Object[] c : new Object[][] {
+                {"PerformAction", Source.USER_TYPED}, {"PerformAction", Source.ATTACHMENT}, {"PerformAction", Source.UNKNOWN},
+                {"StreamTimeline", Source.MODEL_OUTPUT}, {"StreamTimeline", Source.USER_TYPED}}) {
+            final Segment segment = new Segment((Source) c[1], Direction.OUTBOUND, "t", "req:$.f1");
+            final LabeledExchange exchange = new LabeledExchange(router.route("claude.ai", "POST", rpc + c[0]), "test@1",
+                new LabelResult(List.of(segment), Set.of(), new LabelResult.Attributes(Optional.empty(), false)));
+            out.add(types(classifier.classify("p", capture(exchange("POST", rpc + c[0], 10, null)), exchange, ParsedBody.EMPTY)));
+        }
+        assertEquals(List.of(List.of(EventType.MESSAGE_SENT), List.of(EventType.MESSAGE_SENT), List.of(EventType.OTHER),
+                             List.of(EventType.REPLY_RECEIVED), List.of(EventType.OTHER)), out);
     }
 
     @Test

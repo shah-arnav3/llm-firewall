@@ -2,6 +2,7 @@ package dev.llmfirewall.collector.event;
 
 import dev.llmfirewall.collector.label.EndpointKey;
 import dev.llmfirewall.collector.label.LabeledExchange;
+import dev.llmfirewall.collector.label.Source;
 import dev.llmfirewall.collector.parse.ParsedBody;
 import dev.llmfirewall.collector.parse.ParsedPart;
 import dev.llmfirewall.proto.v1.Capture;
@@ -11,6 +12,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -19,6 +21,11 @@ import java.util.UUID;
  *   <li>{@code completion} and {@code messages_api}: MESSAGE_SENT, plus REPLY_RECEIVED if
  *       the response had a body;</li>
  *   <li>{@code upload}: FILE_UPLOADED, with the uploaded files' types and sizes;</li>
+ *   <li>{@code perform_action}: MESSAGE_SENT if it carried typed text or an attachment,
+ *       else OTHER: the app performs other conversation actions through it too;</li>
+ *   <li>{@code stream_timeline}: REPLY_RECEIVED if it carried model output, else OTHER.
+ *       The stream can resend earlier replies, for example when a conversation is opened
+ *       again, and those count as received too;</li>
  *   <li>anything else: OTHER.</li>
  * </ul>
  * The events of one exchange share its metadata. Stateless and thread-safe.
@@ -57,6 +64,10 @@ public final class EventClassifier {
                     }
                 }
             }
+            case "perform_action" -> types.add(carries(exchange, Source.USER_TYPED, Source.ATTACHMENT)
+                                               ? EventType.MESSAGE_SENT : EventType.OTHER);
+            case "stream_timeline" -> types.add(carries(exchange, Source.MODEL_OUTPUT)
+                                                ? EventType.REPLY_RECEIVED : EventType.OTHER);
             default -> types.add(EventType.OTHER);
         }
         final Instant occurredAt = Instant.EPOCH.plus(capture.getTimings().getStartUnixUs(), ChronoUnit.MICROS);
@@ -73,6 +84,11 @@ public final class EventClassifier {
                               List.copyOf(fileTypes), fileBytes, exchange.adapterId(), ref));
         }
         return List.copyOf(out);
+    }
+
+    private static boolean carries(LabeledExchange exchange, Source... sources) {
+        final Set<Source> wanted = Set.of(sources);
+        return exchange.result().segments().stream().anyMatch(s -> wanted.contains(s.source()));
     }
 
     private static ClientPath clientPath(Capture capture) {
