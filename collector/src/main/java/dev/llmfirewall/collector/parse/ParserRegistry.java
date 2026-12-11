@@ -42,24 +42,32 @@ public final class ParserRegistry {
 
     private final ContentDecoder decoder;
     private final MultipartBodyParser multipart = new MultipartBodyParser(MAX_MULTIPART_PARTS);
-    private final ProtoBodyParser proto = new ProtoBodyParser();
+    private final ProtoBodyParser proto;
     private final JsonBodyParser json;
     private final SseStreamParser sse;
     private final CoverageCounters coverage;
 
     public ParserRegistry(ContentDecoder decoder, JsonBodyParser json, SseStreamParser sse, CoverageCounters coverage) {
         this.decoder = decoder;
+        this.proto = new ProtoBodyParser(decoder);
         this.json = json;
         this.sse = sse;
         this.coverage = coverage;
     }
 
+    /** A body without a Connect-Content-Encoding header. */
+    public ParsedBody parseBody(Body body, String contentType, String contentEncoding, String location) {
+        return parseBody(body, contentType, contentEncoding, null, location);
+    }
+
     /**
      * @param contentType     the Content-Type header value, or null
      * @param contentEncoding the Content-Encoding header value, or null
+     * @param frameEncoding   the Connect-Content-Encoding header value, or null
      * @param location        the location given to the parts
      */
-    public ParsedBody parseBody(Body body, String contentType, String contentEncoding, String location) {
+    public ParsedBody parseBody(Body body, String contentType, String contentEncoding, String frameEncoding,
+                                String location) {
         if (body.getOmitted() || body.getData().isEmpty()) {
             return ParsedBody.EMPTY;
         }
@@ -87,7 +95,7 @@ public final class ParserRegistry {
         } else if (protoType != null) {
             final ProtoBodyParser.Result result;
             try {
-                result = proto.parse(decoded.data(), protoType);
+                result = proto.parse(decoded.data(), protoType, frameEncoding);
             } catch (ParseException e) {
                 return failed(e.code(), incomplete);
             }

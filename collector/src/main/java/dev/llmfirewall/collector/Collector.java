@@ -213,10 +213,13 @@ public final class Collector implements AutoCloseable {
         final HttpRequest request = capture.getHttp().getRequest();
         final HttpResponse response = capture.getHttp().getResponse();
         final ParsedBody requestBody = parsers.parseBody(request.getBody(), header(request.getHeadersList(), "content-type"),
-                                                         header(request.getHeadersList(), "content-encoding"), "req");
+                                                         header(request.getHeadersList(), "content-encoding"),
+                                                         header(request.getHeadersList(), "connect-content-encoding"), "req");
         final ParsedBody responseBody = parsers.parseBody(response.getBody(),
                                                           header(response.getHeadersList(), "content-type"),
-                                                          header(response.getHeadersList(), "content-encoding"), "resp");
+                                                          header(response.getHeadersList(), "content-encoding"),
+                                                          header(response.getHeadersList(), "connect-content-encoding"),
+                                                          "resp");
         final String host = request.getHost().isEmpty() ? capture.getHttp().getConnectHost() : request.getHost();
         final EndpointKey endpoint = router.route(host, request.getMethod(), request.getTarget());
         survey.survey(endpoint, requestBody);

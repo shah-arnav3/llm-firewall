@@ -34,7 +34,8 @@ import java.util.Set;
  *       nodes, which nothing scans.</li>
  *   <li>{@code application/connect+proto} is a sequence of enveloped frames: the result
  *       is an array of their messages. End-of-stream frames hold JSON trailers and are
- *       left out.</li>
+ *       left out. A frame Connect compressed is decoded with the coding its
+ *       {@code Connect-Content-Encoding} header names.</li>
  * </ul>
  * Thread-safe.
  */
@@ -58,6 +59,13 @@ public final class ProtoBodyParser {
      */
     public record Result(JsonNode tree, boolean complete) {}
 
+    private final ContentDecoder frameDecoder;
+
+    /** @param frameDecoder undoes the compression of Connect stream frames */
+    public ProtoBodyParser(ContentDecoder frameDecoder) {
+        this.frameDecoder = frameDecoder;
+    }
+
     /** Whether a media type (lower-cased, without parameters) is a protobuf type this parser reads. */
     public static boolean supports(String mediaType) {
         return UNARY.contains(mediaType) || mediaType.equals(CONNECT_STREAM);
@@ -74,10 +82,12 @@ public final class ProtoBodyParser {
     /**
      * @param decoded   the body after content decoding
      * @param mediaType a type {@link #supports} accepts
-     * @throws ParseException {@code proto:syntax} if a message is not valid protobuf, or
-     *     {@code proto:compressed} for a stream frame compressed by Connect itself
+     * @param frameEncoding the {@code Connect-Content-Encoding} header value, or null
+     * @throws ParseException {@code proto:syntax} if a message is not valid protobuf,
+     *     {@code proto:compressed} for a compressed frame without a frame encoding, or a
+     *     {@link ContentDecoder#decode} code for a frame that does not decode
      */
-    public Result parse(byte[] decoded, String mediaType) throws ParseException {
+    public Result parse(byte[] decoded, String mediaType, String frameEncoding) throws ParseException {
         if (!mediaType.equals(CONNECT_STREAM)) {
             return new Result(message(decoded), true);
         }
@@ -92,13 +102,20 @@ public final class ProtoBodyParser {
             if (length > in.remaining()) {
                 return new Result(frames, false);
             }
-            final byte[] frame = new byte[(int) length];
+            byte[] frame = new byte[(int) length];
             in.get(frame);
             if ((flags & FLAG_END_STREAM) != 0) {
                 continue;
             }
             if ((flags & FLAG_COMPRESSED) != 0) {
-                throw new ParseException("proto:compressed");
+                if (frameEncoding == null) {
+                    throw new ParseException("proto:compressed");
+                }
+                final ContentDecoder.Decoded inflated = frameDecoder.decode(frame, frameEncoding);
+                if (inflated.truncated() || inflated.incomplete()) {
+                    return new Result(frames, false);
+                }
+                frame = inflated.data();
             }
             frames.add(message(frame));
         }

@@ -121,6 +121,21 @@ class ParserRegistryTest {
     }
 
     @Test
+    void passesTheFrameEncodingToConnectStreams() throws IOException {
+        final ByteArrayOutputStream gzipped = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(gzipped)) {
+            gz.write(new byte[] {0x0A, 0x02, 'h', 'i'});
+        }
+        final byte[] payload = gzipped.toByteArray();
+        final ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write(new byte[] {1, 0, 0, 0, (byte) payload.length});
+        frame.write(payload);
+        final ParsedPart part = registry.parseBody(body(frame.toByteArray()), "text/event-stream", null, "gzip", "resp")
+            .parts().get(0);
+        assertEquals("hi", part.json().get(0).get("f1").textValue());
+    }
+
+    @Test
     void anOmittedOrEmptyBodyGivesNothing() {
         assertEquals(ParsedBody.EMPTY, registry.parseBody(Body.newBuilder().setOmitted(true).setTotalBytes(9).build(),
                                                           "application/json", null, "req"));

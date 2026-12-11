@@ -10,11 +10,12 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.UnknownFieldSet;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 
 class ProtoBodyParserTest {
 
-    private final ProtoBodyParser parser = new ProtoBodyParser();
+    private final ProtoBodyParser parser = new ProtoBodyParser(new ContentDecoder(1 << 20));
 
     private static UnknownFieldSet.Field text(String... values) {
         final UnknownFieldSet.Field.Builder field = UnknownFieldSet.Field.newBuilder();
@@ -37,7 +38,7 @@ class ProtoBodyParserTest {
     }
 
     private JsonNode unary(UnknownFieldSet message) throws ParseException {
-        final ProtoBodyParser.Result result = parser.parse(message.toByteArray(), "application/proto");
+        final ProtoBodyParser.Result result = parser.parse(message.toByteArray(), "application/proto", null);
         assertTrue(result.complete());
         return result.tree();
     }
@@ -102,7 +103,7 @@ class ProtoBodyParserTest {
     @Test
     void rejectsInvalidProtobuf() {
         final ParseException e = assertThrows(ParseException.class,
-                                              () -> parser.parse(new byte[] {0x0A, 0x05, 'a'}, "application/proto"));
+                                              () -> parser.parse(new byte[] {0x0A, 0x05, 'a'}, "application/proto", null));
         assertEquals("proto:syntax", e.code());
     }
 
@@ -112,7 +113,7 @@ class ProtoBodyParserTest {
         body.write(frame(0, message(1, text("one")).toByteArray()));
         body.write(frame(0, message(1, text("two")).toByteArray()));
         body.write(frame(2, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        final ProtoBodyParser.Result result = parser.parse(body.toByteArray(), "application/connect+proto");
+        final ProtoBodyParser.Result result = parser.parse(body.toByteArray(), "application/connect+proto", null);
         assertTrue(result.complete());
         assertEquals(2, result.tree().size());
         assertEquals("two", result.tree().get(1).get("f1").textValue());
@@ -124,15 +125,25 @@ class ProtoBodyParserTest {
         body.write(frame(0, message(1, text("one")).toByteArray()));
         final byte[] cut = frame(0, message(1, text("two")).toByteArray());
         body.write(cut, 0, cut.length - 2);
-        final ProtoBodyParser.Result result = parser.parse(body.toByteArray(), "application/connect+proto");
+        final ProtoBodyParser.Result result = parser.parse(body.toByteArray(), "application/connect+proto", null);
         assertFalse(result.complete());
         assertEquals(1, result.tree().size());
     }
 
     @Test
-    void rejectsFramesCompressedByConnect() {
+    void decodesFramesCompressedByConnect() throws Exception {
+        final ByteArrayOutputStream gzipped = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(gzipped)) {
+            gz.write(message(1, text("packed")).toByteArray());
+        }
+        final ProtoBodyParser.Result result = parser.parse(frame(1, gzipped.toByteArray()), "application/connect+proto", "gzip");
+        assertEquals("packed", result.tree().get(0).get("f1").textValue());
+    }
+
+    @Test
+    void aCompressedFrameNeedsItsEncoding() {
         final ParseException e = assertThrows(ParseException.class,
-            () -> parser.parse(frame(1, new byte[] {1, 2, 3}), "application/connect+proto"));
+            () -> parser.parse(frame(1, new byte[] {1, 2, 3}), "application/connect+proto", null));
         assertEquals("proto:compressed", e.code());
     }
 }
