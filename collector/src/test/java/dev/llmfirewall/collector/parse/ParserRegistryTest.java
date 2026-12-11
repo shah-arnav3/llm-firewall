@@ -82,6 +82,25 @@ class ParserRegistryTest {
     }
 
     @Test
+    void decodesProtobufIntoJson() {
+        final byte[] message = {0x0A, 0x02, 'h', 'i'};
+        final ParsedBody parsed = registry.parseBody(body(message), "application/proto", null, "req");
+        final ParsedPart part = parsed.parts().get(0);
+        assertEquals(ParsedPart.Kind.JSON, part.kind());
+        assertEquals("application/proto", part.mediaType());
+        assertEquals("hi", part.json().get("f1").textValue());
+        assertFalse(parsed.incomplete());
+    }
+
+    @Test
+    void aConnectStreamCutInsideAFrameIsIncomplete() {
+        final byte[] cut = {0, 0, 0, 0, 9, 0x0A};
+        final ParsedBody parsed = registry.parseBody(body(cut), "application/connect+proto", null, "resp");
+        assertTrue(parsed.incomplete());
+        assertEquals(0, parsed.parts().get(0).json().size());
+    }
+
+    @Test
     void anOmittedOrEmptyBodyGivesNothing() {
         assertEquals(ParsedBody.EMPTY, registry.parseBody(Body.newBuilder().setOmitted(true).setTotalBytes(9).build(),
                                                           "application/json", null, "req"));

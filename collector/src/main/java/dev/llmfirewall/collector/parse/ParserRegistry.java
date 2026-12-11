@@ -22,6 +22,8 @@ import java.util.Locale;
  *       as BODY_SKIPPED[{@code file:<type>}]. Files carry a {@link ParsedPart.FileInfo};
  *       their names are never kept. A body cut before its closing delimiter is incomplete.</li>
  *   <li>other {@code text/*} types: one TEXT part, read as UTF-8.</li>
+ *   <li>protobuf types ({@link ProtoBodyParser#supports}): one JSON part holding the
+ *       decoded tree. A Connect stream cut inside a frame is incomplete.</li>
  *   <li>anything else: one BINARY_SKIPPED part, counted as BODY_SKIPPED[media type]
  *       (or {@code <none>} with no Content-Type).</li>
  * </ul>
@@ -36,6 +38,7 @@ public final class ParserRegistry {
 
     private final ContentDecoder decoder;
     private final MultipartBodyParser multipart = new MultipartBodyParser(MAX_MULTIPART_PARTS);
+    private final ProtoBodyParser proto = new ProtoBodyParser();
     private final JsonBodyParser json;
     private final SseStreamParser sse;
     private final CoverageCounters coverage;
@@ -62,7 +65,7 @@ public final class ParserRegistry {
         } catch (ParseException e) {
             return failed(e.code(), body.getTruncated());
         }
-        final boolean incomplete = body.getTruncated() || decoded.truncated() || decoded.incomplete();
+        boolean incomplete = body.getTruncated() || decoded.truncated() || decoded.incomplete();
         final String mediaType = mediaType(contentType);
         if (mediaType.equals("multipart/form-data")) {
             return multipart(decoded.data(), contentType, location, incomplete);
@@ -76,6 +79,15 @@ public final class ParserRegistry {
             }
         } else if (mediaType.equals("text/event-stream")) {
             part = new ParsedPart(ParsedPart.Kind.SSE_STREAM, location, mediaType, null, null, sse.events(decoded.data()));
+        } else if (ProtoBodyParser.supports(mediaType)) {
+            final ProtoBodyParser.Result result;
+            try {
+                result = proto.parse(decoded.data(), mediaType);
+            } catch (ParseException e) {
+                return failed(e.code(), incomplete);
+            }
+            part = new ParsedPart(ParsedPart.Kind.JSON, location, mediaType, result.tree(), null, null);
+            incomplete |= !result.complete();
         } else if (mediaType.startsWith("text/")) {
             part = new ParsedPart(ParsedPart.Kind.TEXT, location, mediaType, null,
                                   new String(decoded.data(), StandardCharsets.UTF_8), null);

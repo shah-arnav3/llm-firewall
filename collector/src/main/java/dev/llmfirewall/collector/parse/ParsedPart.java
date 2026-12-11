@@ -10,7 +10,7 @@ import java.util.List;
  * @param location  a stable, content-free locator such as {@code req} or {@code resp}.
  *                  It never contains a filename or any value.
  * @param mediaType the declared media type, lower-cased without parameters
- * @param json      set when kind == JSON
+ * @param json      set when kind == JSON; for a protobuf body, the tree {@link ProtoBodyParser} decoded
  * @param text      set when kind == TEXT
  * @param sseEvents set when kind == SSE_STREAM (possibly empty)
  * @param file      set when the part is an uploaded file, whether its text was read (TEXT) or not (BINARY_SKIPPED)

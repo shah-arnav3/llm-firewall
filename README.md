@@ -492,7 +492,8 @@ ctest --test-dir proxy/build-asan --output-on-failure
 ### The collector
 
 So far the collector receives the proxy's records on its socket, decodes and parses
-the HTTP bodies, labels their text by source, and runs the built-in regex PII
+the HTTP bodies (JSON, SSE, multipart, text, and protobuf without its schema, which
+the claude.ai app now uses for conversations), labels their text by source, and runs the built-in regex PII
 patterns, the injection phrase heuristics, the hidden-content checks (invisible
 characters, encoded blobs and CSS/HTML-hidden text) and the exfil link detector over
 it. It stores each exchange's events (metadata only) and its findings (masked
