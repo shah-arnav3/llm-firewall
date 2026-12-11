@@ -4,6 +4,7 @@ import dev.llmfirewall.collector.coverage.CoverageCounters;
 import dev.llmfirewall.collector.coverage.CoverageMetric;
 import dev.llmfirewall.collector.label.adapters.AnthropicMessagesAdapter;
 import dev.llmfirewall.collector.label.adapters.ClaudeAiCompletionAdapter;
+import dev.llmfirewall.collector.label.adapters.ClaudeAiTimelineAdapter;
 import dev.llmfirewall.collector.label.adapters.ClaudeAiTitleAdapter;
 import dev.llmfirewall.collector.label.adapters.ClaudeAiUploadAdapter;
 import dev.llmfirewall.collector.label.adapters.FallbackAdapter;
@@ -20,7 +21,8 @@ import java.util.TreeSet;
  * <ul>
  *   <li>{@code messages_api}: {@link AnthropicMessagesAdapter}; {@code completion}:
  *       {@link ClaudeAiCompletionAdapter}; {@code title} and {@code generate_title}:
- *       {@link ClaudeAiTitleAdapter}; {@code upload}: {@link ClaudeAiUploadAdapter}.</li>
+ *       {@link ClaudeAiTitleAdapter}; {@code upload}: {@link ClaudeAiUploadAdapter};
+ *       {@code stream_timeline}: {@link ClaudeAiTimelineAdapter}.</li>
  *   <li>{@code telemetry}: every string, as {@link FallbackAdapter} finds them, labeled
  *       TELEMETRY.</li>
  *   <li>An endpoint without an adapter, routed or not, is labeled by {@link FallbackAdapter},
@@ -123,6 +125,7 @@ public final class Labeler {
             case "completion" -> ClaudeAiCompletionAdapter.ID + "@" + ClaudeAiCompletionAdapter.VERSION;
             case "title", "generate_title" -> ClaudeAiTitleAdapter.ID + "@" + ClaudeAiTitleAdapter.VERSION;
             case "upload" -> ClaudeAiUploadAdapter.ID + "@" + ClaudeAiUploadAdapter.VERSION;
+            case "stream_timeline" -> ClaudeAiTimelineAdapter.ID + "@" + ClaudeAiTimelineAdapter.VERSION;
             case "telemetry" -> TELEMETRY_ID;
             default -> FALLBACK_ID;
         };
@@ -132,10 +135,12 @@ public final class Labeler {
         final ClaudeAiCompletionAdapter completion = new ClaudeAiCompletionAdapter(messages);
         final ClaudeAiTitleAdapter titles = new ClaudeAiTitleAdapter();
         final ClaudeAiUploadAdapter uploads = new ClaudeAiUploadAdapter();
+        final ClaudeAiTimelineAdapter timeline = new ClaudeAiTimelineAdapter();
         return (endpoint, body) -> switch (endpoint) {
             case "messages_api" -> messages.labelRequest(body);
             case "completion" -> completion.labelRequest(body);
             case "upload" -> uploads.labelRequest(body);
+            case "stream_timeline" -> timeline.labelRequest(body);
             default -> titles.labelRequest(endpoint, body);
         };
     }
@@ -144,10 +149,12 @@ public final class Labeler {
         final ClaudeAiCompletionAdapter completion = new ClaudeAiCompletionAdapter(messages);
         final ClaudeAiTitleAdapter titles = new ClaudeAiTitleAdapter();
         final ClaudeAiUploadAdapter uploads = new ClaudeAiUploadAdapter();
+        final ClaudeAiTimelineAdapter timeline = new ClaudeAiTimelineAdapter();
         return (endpoint, body) -> switch (endpoint) {
             case "messages_api" -> messages.labelResponse(body);
             case "completion" -> completion.labelResponse(body);
             case "upload" -> uploads.labelResponse(body);
+            case "stream_timeline" -> timeline.labelResponse(body);
             default -> titles.labelResponse(endpoint, body);
         };
     }

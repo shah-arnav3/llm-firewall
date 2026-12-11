@@ -88,6 +88,18 @@ class LabelerTest {
     }
 
     @Test
+    void routesTheConversationStreamToItsAdapter() throws ParseException {
+        final String path = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline";
+        final LabeledExchange labeled = labeler.label(router.route("claude.ai", "POST", path), ParsedBody.EMPTY,
+            json("resp", "[{\"f1\":{\"f1\":{\"f4\":{\"f1\":\"m\",\"f4\":2},"
+                         + "\"f5\":{\"f1\":\"b\",\"f2\":\"m\",\"f10\":{\"f1\":2},\"f9\":\"reply\"}}}}]"));
+        assertEquals("claude-ai.timeline@1", labeled.adapterId());
+        assertEquals(List.of(Source.MODEL_OUTPUT), labeled.result().segments().stream()
+            .filter(s -> s.text().equals("reply")).map(Segment::source).toList());
+        assertEquals(Map.of(), counted());
+    }
+
+    @Test
     void labelsTheAppsEventLogAsTelemetry() throws ParseException {
         for (String host : List.of("claude.ai", "api.anthropic.com")) {
             final LabeledExchange labeled = labeler.label(router.route(host, "POST", "/api/event_logging/v2/batch"),

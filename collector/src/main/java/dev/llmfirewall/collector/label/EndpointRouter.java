@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline  stream_timeline
  * </pre>
  * The three Connect RPC methods carry the app's conversations in protobuf. They are routed
- * so the schema survey maps their fields; until an adapter exists they are labeled like
+ * so the schema survey maps their fields; those without an adapter are labeled like
  * unknown endpoints.
  * The query string is ignored, hosts and methods ignore case, and a {@code {var}} matches
  * exactly one non-empty segment. Anything else is unknown, with a template that replaces

@@ -1,0 +1,85 @@
+package dev.llmfirewall.collector.label;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import dev.llmfirewall.collector.label.adapters.ClaudeAiTimelineAdapter;
+import dev.llmfirewall.collector.parse.JsonBodyParser;
+import dev.llmfirewall.collector.parse.ParseException;
+import dev.llmfirewall.collector.parse.ParsedBody;
+import dev.llmfirewall.collector.parse.ParsedPart;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class ClaudeAiTimelineAdapterTest {
+
+    private static final JsonBodyParser JSON = new JsonBodyParser(100, 1 << 20);
+
+    private final ClaudeAiTimelineAdapter adapter = new ClaudeAiTimelineAdapter();
+
+    /** Frames as the protobuf decoder gives them; JSON quotes are written as single quotes. */
+    private static ParsedBody frames(String json) throws ParseException {
+        return new ParsedBody(List.of(new ParsedPart(ParsedPart.Kind.JSON, "resp", "text/event-stream",
+            JSON.parse(json.replace('\'', '"').getBytes(StandardCharsets.UTF_8)), null, null)), List.of(), false);
+    }
+
+    private static Segment seg(Source source, String text, String location) {
+        return new Segment(source, Direction.INBOUND, text, location);
+    }
+
+    @Test
+    void labelsTheLastCopyOfEachBlockByItsMessageRole() throws ParseException {
+        final LabelResult result = adapter.labelResponse(frames("["
+            + "{'f1':{'f1':{'f4':[{'f1':'m-user','f4':1},{'f1':'m-model','f4':2}],"
+            + "'f5':{'f1':'b-user','f2':'m-user','f10':{'f1':2},'f9':'hello'}}}},"
+            + "{'f1':{'f1':{'f5':{'f1':'b-text','f2':'m-model','f10':{'f1':2},'f9':'Tea'}}}},"
+            + "{'f1':{'f2':{'f1':'b-text','f2':' came'}}},"
+            + "{'f1':{'f1':{'f5':[{'f1':'b-think','f2':'m-model','f10':{'f1':1},'f12':[{'f1':'pondering'}]},"
+            + "{'f1':'b-text','f2':'m-model','f10':{'f1':2},'f9':'Tea came'}]}}}]"));
+        assertEquals(List.of(
+            seg(Source.UNKNOWN, "m-user", "resp:$[0].f1.f1.f4[0].f1"),
+            seg(Source.UNKNOWN, "m-model", "resp:$[0].f1.f1.f4[1].f1"),
+            seg(Source.UNKNOWN, "b-user", "resp:$[0].f1.f1.f5.f1"),
+            seg(Source.UNKNOWN, "m-user", "resp:$[0].f1.f1.f5.f2"),
+            seg(Source.USER_TYPED, "hello", "resp:$[0].f1.f1.f5.f9"),
+            seg(Source.UNKNOWN, "b-text", "resp:$[1].f1.f1.f5.f1"),
+            seg(Source.UNKNOWN, "m-model", "resp:$[1].f1.f1.f5.f2"),
+            seg(Source.UNKNOWN, "Tea", "resp:$[1].f1.f1.f5.f9"),
+            seg(Source.UNKNOWN, "b-text", "resp:$[2].f1.f2.f1"),
+            seg(Source.UNKNOWN, " came", "resp:$[2].f1.f2.f2"),
+            seg(Source.UNKNOWN, "b-think", "resp:$[3].f1.f1.f5[0].f1"),
+            seg(Source.UNKNOWN, "m-model", "resp:$[3].f1.f1.f5[0].f2"),
+            seg(Source.MODEL_OUTPUT, "pondering", "resp:$[3].f1.f1.f5[0].f12[0].f1"),
+            seg(Source.UNKNOWN, "b-text", "resp:$[3].f1.f1.f5[1].f1"),
+            seg(Source.UNKNOWN, "m-model", "resp:$[3].f1.f1.f5[1].f2"),
+            seg(Source.MODEL_OUTPUT, "Tea came", "resp:$[3].f1.f1.f5[1].f9")), result.segments());
+        assertEquals(Set.of(), result.unknownFieldPaths());
+    }
+
+    @Test
+    void aBlockWhoseMessageHasNoRoleIsUnknownAndReported() throws ParseException {
+        final LabelResult result = adapter.labelResponse(frames(
+            "[{'f1':{'f1':{'f5':{'f1':'b','f2':'m-elsewhere','f10':{'f1':2},'f9':'text'}}}}]"));
+        assertEquals(seg(Source.UNKNOWN, "text", "resp:$[0].f1.f1.f5.f9"), result.segments().get(2));
+        assertEquals(Set.of("resp:$[].f1.f1.f5(unlinked)"), result.unknownFieldPaths());
+    }
+
+    @Test
+    void aBodyThatIsNotAStreamIsUnknownAndReported() {
+        final ParsedBody text = new ParsedBody(List.of(new ParsedPart(ParsedPart.Kind.TEXT, "resp", "text/plain", null,
+                                                                      "plain", null)), List.of(), false);
+        final LabelResult result = adapter.labelResponse(text);
+        assertEquals(List.of(seg(Source.UNKNOWN, "plain", "resp:text")), result.segments());
+        assertEquals(Set.of("resp:text"), result.unknownFieldPaths());
+    }
+
+    @Test
+    void theRequestIsUnknownInFull() throws ParseException {
+        final ParsedBody request = new ParsedBody(List.of(new ParsedPart(ParsedPart.Kind.JSON, "req", "application/proto",
+            JSON.parse("[{\"f1\":\"conv\"}]".getBytes(StandardCharsets.UTF_8)), null, null)), List.of(), false);
+        final LabelResult result = adapter.labelRequest(request);
+        assertEquals(List.of(new Segment(Source.UNKNOWN, Direction.OUTBOUND, "conv", "req:$[0].f1")), result.segments());
+        assertEquals(Set.of(), result.unknownFieldPaths());
+    }
+}
