@@ -23,8 +23,9 @@ import java.util.TreeSet;
  *       {@link ClaudeAiTitleAdapter}; {@code upload}: {@link ClaudeAiUploadAdapter}.</li>
  *   <li>{@code telemetry}: every string, as {@link FallbackAdapter} finds them, labeled
  *       TELEMETRY.</li>
- *   <li>An unrouted endpoint is labeled by {@link FallbackAdapter}, all UNKNOWN, and
- *       counted as UNKNOWN_ENDPOINT[{@code host method template}] when it carried any text.</li>
+ *   <li>An endpoint without an adapter, routed or not, is labeled by {@link FallbackAdapter},
+ *       all UNKNOWN, and counted as UNKNOWN_ENDPOINT[{@code host method template}] when it
+ *       carried any text.</li>
  *   <li>Each field outside the adapter's schema counts as SCHEMA_DRIFT[{@code adapter part:path}],
  *       for example {@code anthropic.messages@1 req:$.new_field}.</li>
  *   <li>An adapter that throws counts as ADAPTER_FAILURE[{@code adapter}], and the

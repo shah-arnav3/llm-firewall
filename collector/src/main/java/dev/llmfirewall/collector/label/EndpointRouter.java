@@ -17,7 +17,13 @@ import java.util.regex.Pattern;
  *  POST api.anthropic.com /v1/messages                                                   messages_api
  *  POST claude.ai         /api/event_logging/v2/batch                                    telemetry
  *  POST api.anthropic.com /api/event_logging/v2/batch                                    telemetry
+ *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PerformAction   perform_action
+ *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PrepareSend     prepare_send
+ *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline  stream_timeline
  * </pre>
+ * The three Connect RPC methods carry the app's conversations in protobuf. They are routed
+ * so the schema survey maps their fields; until an adapter exists they are labeled like
+ * unknown endpoints.
  * The query string is ignored, hosts and methods ignore case, and a {@code {var}} matches
  * exactly one non-empty segment. Anything else is unknown, with a template that replaces
  * id-like segments ({@link #ID_LIKE}) with {@code {id}}, so the template can be counted
@@ -28,6 +34,8 @@ public final class EndpointRouter {
 
     private record Route(String name, String host, String method, String[] segments) {}
 
+    private static final String CONVERSATION_RPC = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/";
+
     private static final List<Route> ROUTES = List.of(
         route("completion", "claude.ai", "POST", "/api/organizations/{org}/chat_conversations/{conv}/completion"),
         route("title", "claude.ai", "POST", "/api/organizations/{org}/chat_conversations/{conv}/title"),
@@ -35,7 +43,10 @@ public final class EndpointRouter {
         route("upload", "claude.ai", "POST", "/api/organizations/{org}/conversations/{conv}/wiggle/upload-file"),
         route("messages_api", "api.anthropic.com", "POST", "/v1/messages"),
         route("telemetry", "claude.ai", "POST", "/api/event_logging/v2/batch"),
-        route("telemetry", "api.anthropic.com", "POST", "/api/event_logging/v2/batch"));
+        route("telemetry", "api.anthropic.com", "POST", "/api/event_logging/v2/batch"),
+        route("perform_action", "claude.ai", "POST", CONVERSATION_RPC + "PerformAction"),
+        route("prepare_send", "claude.ai", "POST", CONVERSATION_RPC + "PrepareSend"),
+        route("stream_timeline", "claude.ai", "POST", CONVERSATION_RPC + "StreamTimeline"));
 
     /** A number, a UUID, 16 or more hex digits, or any segment of 8 or more characters with at least two digits. */
     private static final Pattern ID_LIKE = Pattern.compile(

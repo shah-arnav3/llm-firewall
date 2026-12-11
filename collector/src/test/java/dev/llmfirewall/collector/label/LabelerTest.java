@@ -78,6 +78,16 @@ class LabelerTest {
     }
 
     @Test
+    void aRoutedEndpointWithoutAnAdapterIsLabeledLikeAnUnknownOne() throws ParseException {
+        final String path = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PerformAction";
+        final LabeledExchange labeled = labeler.label(router.route("claude.ai", "POST", path),
+                                                      json("req", "{\"f1\":\"hi\"}"), ParsedBody.EMPTY);
+        assertEquals(Labeler.FALLBACK_ID, labeled.adapterId());
+        assertEquals(List.of(new Segment(Source.UNKNOWN, Direction.OUTBOUND, "hi", "req:$.f1")), labeled.result().segments());
+        assertEquals(Map.of("UNKNOWN_ENDPOINT[claude.ai POST " + path + "]", 1L), counted());
+    }
+
+    @Test
     void labelsTheAppsEventLogAsTelemetry() throws ParseException {
         for (String host : List.of("claude.ai", "api.anthropic.com")) {
             final LabeledExchange labeled = labeler.label(router.route(host, "POST", "/api/event_logging/v2/batch"),

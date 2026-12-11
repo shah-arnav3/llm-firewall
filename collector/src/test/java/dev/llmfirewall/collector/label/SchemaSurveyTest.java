@@ -2,6 +2,9 @@ package dev.llmfirewall.collector.label;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.fasterxml.jackson.databind.node.BinaryNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.llmfirewall.collector.coverage.CoverageCounters;
 import dev.llmfirewall.collector.coverage.CoverageMetric;
 import dev.llmfirewall.collector.parse.JsonBodyParser;
@@ -83,6 +86,15 @@ class SchemaSurveyTest {
                             "completion resp:sse:content_block_delta:$.delta.text:string", 1L,
                             "completion resp:sse:done:text", 1L),
                      surveyed());
+    }
+
+    @Test
+    void namesProtobufBytesAsBytes() {
+        final ObjectNode tree = JsonNodeFactory.instance.objectNode();
+        tree.set("f1", BinaryNode.valueOf(new byte[] {1, 2}));
+        survey.survey(COMPLETION, new ParsedBody(List.of(new ParsedPart(ParsedPart.Kind.JSON, "req", "application/proto",
+                                                                         tree, null, null)), List.of(), false));
+        assertEquals(Map.of("completion req:$.f1:bytes", 1L), surveyed());
     }
 
     @Test

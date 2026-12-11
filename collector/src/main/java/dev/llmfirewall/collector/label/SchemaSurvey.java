@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
  * ids ({@link EndpointRouter#isIdLike}, such as a map keyed by tool-use id) become
  * {@code [*]}, so one shape is counted per field, not per id.
  * Types are {@code string}, {@code number}, {@code boolean}, {@code null},
- * {@code object} (empty) and {@code array} (empty).
+ * {@code object} (empty), {@code array} (empty) and {@code bytes} (a protobuf value that
+ * is neither text nor a message).
  *
  * <p>An SSE body is surveyed per event: each event's data is parsed as JSON and its
  * paths are prefixed with {@code sse:<type>}, the value of its {@code type} field (or
@@ -101,6 +102,7 @@ public final class SchemaSurvey {
             case NULL -> "null";
             case OBJECT -> "object";
             case ARRAY -> "array";
+            case BINARY -> "bytes";
             default -> "other";
         };
     }

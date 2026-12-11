@@ -49,6 +49,15 @@ class EndpointRouterTest {
     }
 
     @Test
+    void routesTheConversationRpcMethods() {
+        final String rpc = "/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/";
+        assertEquals("perform_action", router.route("claude.ai", "POST", rpc + "PerformAction").name());
+        assertEquals("prepare_send", router.route("claude.ai", "POST", rpc + "PrepareSend").name());
+        assertEquals("stream_timeline", router.route("claude.ai", "POST", rpc + "StreamTimeline").name());
+        assertFalse(router.route("claude.ai", "POST", rpc + "ReportViewing").known());
+    }
+
+    @Test
     void theMethodHostAndShapeMustAllMatch() {
         assertFalse(router.route("claude.ai", "GET", "/api/organizations/" + ORG + "/chat_conversations/" + CONV + "/completion").known());
         assertFalse(router.route("evil.example", "POST", "/v1/messages").known());
