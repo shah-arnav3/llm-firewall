@@ -23,7 +23,9 @@ import java.util.Locale;
  *       their names are never kept. A body cut before its closing delimiter is incomplete.</li>
  *   <li>other {@code text/*} types: one TEXT part, read as UTF-8.</li>
  *   <li>protobuf types ({@link ProtoBodyParser#supports}): one JSON part holding the
- *       decoded tree. A Connect stream cut inside a frame is incomplete.</li>
+ *       decoded tree. A Connect stream cut inside a frame is incomplete. The claude.ai
+ *       app labels its Connect reply stream {@code text/event-stream}, so an event
+ *       stream that starts with a Connect frame header is read as one too.</li>
  *   <li>anything else: one BINARY_SKIPPED part, counted as BODY_SKIPPED[media type]
  *       (or {@code <none>} with no Content-Type).</li>
  * </ul>
@@ -70,6 +72,9 @@ public final class ParserRegistry {
         if (mediaType.equals("multipart/form-data")) {
             return multipart(decoded.data(), contentType, location, incomplete);
         }
+        final String protoType = ProtoBodyParser.supports(mediaType) ? mediaType
+            : mediaType.equals("text/event-stream") && ProtoBodyParser.isConnectStream(decoded.data())
+                ? ProtoBodyParser.CONNECT_STREAM : null;
         final ParsedPart part;
         if (JsonBodyParser.supports(contentType)) {
             try {
@@ -77,17 +82,17 @@ public final class ParserRegistry {
             } catch (ParseException e) {
                 return failed(e.code(), incomplete);
             }
-        } else if (mediaType.equals("text/event-stream")) {
-            part = new ParsedPart(ParsedPart.Kind.SSE_STREAM, location, mediaType, null, null, sse.events(decoded.data()));
-        } else if (ProtoBodyParser.supports(mediaType)) {
+        } else if (protoType != null) {
             final ProtoBodyParser.Result result;
             try {
-                result = proto.parse(decoded.data(), mediaType);
+                result = proto.parse(decoded.data(), protoType);
             } catch (ParseException e) {
                 return failed(e.code(), incomplete);
             }
             part = new ParsedPart(ParsedPart.Kind.JSON, location, mediaType, result.tree(), null, null);
             incomplete |= !result.complete();
+        } else if (mediaType.equals("text/event-stream")) {
+            part = new ParsedPart(ParsedPart.Kind.SSE_STREAM, location, mediaType, null, null, sse.events(decoded.data()));
         } else if (mediaType.startsWith("text/")) {
             part = new ParsedPart(ParsedPart.Kind.TEXT, location, mediaType, null,
                                   new String(decoded.data(), StandardCharsets.UTF_8), null);

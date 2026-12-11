@@ -44,7 +44,8 @@ public final class ProtoBodyParser {
     static final int MAX_DEPTH = 32;
 
     private static final Set<String> UNARY = Set.of("application/proto", "application/x-protobuf");
-    private static final String STREAM = "application/connect+proto";
+    /** The media type of a Connect stream of protobuf messages. */
+    public static final String CONNECT_STREAM = "application/connect+proto";
 
     private static final int FLAG_COMPRESSED = 0x01;
     private static final int FLAG_END_STREAM = 0x02;
@@ -59,7 +60,15 @@ public final class ProtoBodyParser {
 
     /** Whether a media type (lower-cased, without parameters) is a protobuf type this parser reads. */
     public static boolean supports(String mediaType) {
-        return UNARY.contains(mediaType) || mediaType.equals(STREAM);
+        return UNARY.contains(mediaType) || mediaType.equals(CONNECT_STREAM);
+    }
+
+    /**
+     * Whether a body starts like a Connect stream: a full frame header whose flag byte
+     * has no bits beyond compressed and end-of-stream. Text never starts with such a byte.
+     */
+    public static boolean isConnectStream(byte[] decoded) {
+        return decoded.length >= ENVELOPE_HEADER && (decoded[0] & ~(FLAG_COMPRESSED | FLAG_END_STREAM)) == 0;
     }
 
     /**
@@ -69,7 +78,7 @@ public final class ProtoBodyParser {
      *     {@code proto:compressed} for a stream frame compressed by Connect itself
      */
     public Result parse(byte[] decoded, String mediaType) throws ParseException {
-        if (!mediaType.equals(STREAM)) {
+        if (!mediaType.equals(CONNECT_STREAM)) {
             return new Result(message(decoded), true);
         }
         final ArrayNode frames = JsonNodeFactory.instance.arrayNode();

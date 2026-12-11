@@ -101,6 +101,16 @@ class ParserRegistryTest {
     }
 
     @Test
+    void readsAConnectStreamLabeledAsAnEventStream() {
+        final byte[] frame = {0, 0, 0, 0, 4, 0x0A, 0x02, 'h', 'i'};
+        final ParsedPart part = registry.parseBody(body(frame), "text/event-stream", null, "resp").parts().get(0);
+        assertEquals(ParsedPart.Kind.JSON, part.kind());
+        assertEquals("hi", part.json().get(0).get("f1").textValue());
+        assertEquals(ParsedPart.Kind.SSE_STREAM,
+                     registry.parseBody(body("data: a\n\n"), "text/event-stream", null, "resp").parts().get(0).kind());
+    }
+
+    @Test
     void anOmittedOrEmptyBodyGivesNothing() {
         assertEquals(ParsedBody.EMPTY, registry.parseBody(Body.newBuilder().setOmitted(true).setTotalBytes(9).build(),
                                                           "application/json", null, "req"));
