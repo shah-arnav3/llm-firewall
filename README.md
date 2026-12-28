@@ -165,7 +165,7 @@ You type a prompt in Claude.app and press Enter.
 Step by step:
 
 1. **Routing.** Claude fetched the PAC from the proxy when it started. Its network
-   stack asks the PAC where `https://claude.ai/api/…/completion` should go. The answer
+   stack asks the PAC where `https://claude.ai/claudeai-rpc/…` should go. The answer
    is the local proxy, with `DIRECT` as fallback.
 2. **CONNECT.** Claude sends `CONNECT claude.ai:443`. The host is in scope, so the
    proxy first opens its own TLS connection to the real claude.ai and verifies it
@@ -176,23 +176,30 @@ Step by step:
 4. **Relay and tee.** Every chunk is forwarded to the other side **unchanged first**,
    and then fed to the HTTP/1.1 framing parser. The proxy records the request
    line and headers, with Cookie/Authorization values removed. It keeps up to 16 MiB
-   of request body and 8 MiB of response body (the streamed SSE reply), and records
+   of request body and 8 MiB of response body (the streamed reply), and records
    the timings and User-Agent. It never interprets bodies.
 5. **Queue.** The finished exchange goes into a bounded in-memory queue. If the queue
    is full, the capture is dropped and counted, and Claude's traffic is unaffected.
 6. **Socket.** A writer thread sends the capture as a protobuf frame over a private
    Unix socket to the collector.
-7. **Parse.** The collector undoes gzip/br/zstd, parses the JSON request, and
-   reassembles the SSE reply into complete text blocks.
-8. **Label.** The claude.ai completion adapter tags the prompt as `USER_TYPED`,
-   attachment text as `ATTACHMENT`, reply text as `MODEL_OUTPUT`, and web-search
-   results in the stream as `SERVER_TOOL_RESULT`. Any field it does not recognize is
-   still scanned, as `UNKNOWN`, and counted as schema drift.
-9. **Classify.** The exchange produces `MESSAGE_SENT` and `REPLY_RECEIVED`, with the org
-   and conversation ids from the URL, the model, sizes, and client path `UI`.
+7. **Parse.** The app sends one message as up to three exchanges, each captured
+   separately: an attached file as a multipart upload to `/api/{org}/upload`, the
+   message itself as a Connect RPC call (`ConversationService/PerformAction`), and the
+   reply on a Connect stream (`ConversationService/StreamTimeline`). The collector
+   undoes gzip/br/zstd, reads the multipart file as text, and decodes the protobuf
+   bodies without a schema into numbered fields. The reply stream's frames arrive as
+   base64 inside event-stream events, each gzip-compressed on its own.
+8. **Label.** Per-endpoint adapters tag the typed message as `USER_TYPED`, the
+   uploaded file's text as `ATTACHMENT`, and the reply's text as `MODEL_OUTPUT`. No
+   field in the stream names who wrote a message, so the reply is recognized by signs
+   of generation, such as a streamed chunk or a model name. Every other string is still
+   scanned, as `UNKNOWN`, and anything the adapters did not expect is counted as
+   schema drift.
+9. **Classify.** The upload produces `FILE_UPLOADED` (file type and size, never the
+   name), the send `MESSAGE_SENT`, and the stream `REPLY_RECEIVED`, each with sizes and
+   client path `UI`.
 10. **Detect.** PII detectors run on the outbound segments. Injection detectors run
-    on the attachment and server-tool-result segments. The exfil detector runs on the
-    reply text.
+    on the attachment segments. The exfil detector runs on the reply text.
 11. **Mask.** Each hit becomes a finding that holds only a masked preview, or a
     PII-masked excerpt plus a hash.
 12. **Store.** The events and findings are written to SQLite in one transaction.
