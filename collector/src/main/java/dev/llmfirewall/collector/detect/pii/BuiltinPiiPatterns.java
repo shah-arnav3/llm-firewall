@@ -19,9 +19,11 @@ import java.util.Optional;
  *   <li>{@code us_ssn}: {@code AAA-GG-SSSS} with dashes or spaces. Excludes the 000, 666
  *       and 9xx area numbers and the all-zero group and serial, which are never issued.</li>
  *   <li>{@code credit_card}: card layouts (13 to 19 unbroken digits; 4-4-4-4 plus up to
- *       3 more digits; 4-6-5 or 4-6-4), separated by spaces or dashes, that pass
- *       {@link LuhnValidator}. Requiring a card layout keeps runs of short numbers,
- *       such as a list of SSNs, from reading as one long number.</li>
+ *       3 more digits; 4-6-5 or 4-6-4), separated by spaces or dashes, that start
+ *       with 2 to 6 and pass {@link LuhnValidator}. Requiring a card layout keeps runs
+ *       of short numbers, such as a list of SSNs, from reading as one long number. The
+ *       payment networks issue cards starting with 2 to 6; millisecond timestamps
+ *       start with 1 and pass Luhn one time in ten, and telemetry is full of them.</li>
  *   <li>{@code anthropic_api_key}: {@code sk-ant-<kind><NN>-...}</li>
  *   <li>{@code openai_api_key}: {@code sk-...} (20+ alphanumerics), {@code sk-proj-},
  *       {@code sk-svcacct-} and {@code sk-admin-}</li>
@@ -51,7 +53,7 @@ public final class BuiltinPiiPatterns {
                      + "|(?:\\([2-9]\\d{2}\\)[ .-]?|[2-9]\\d{2}[ .-])[2-9]\\d{2}[ .-]\\d{4})\\b", null, 1);
         add("us_ssn", "\\b(?:0(?:0[1-9]|[1-9]\\d)|[1-578]\\d\\d|6(?:[0-57-9]\\d|6[0-57-9]))"
                       + "[- ](?:0[1-9]|[1-9]\\d)[- ](?:000[1-9]|00[1-9]\\d|0[1-9]\\d\\d|[1-9]\\d{3})\\b", null, 0);
-        add("credit_card", "\\b(?:\\d{13,19}|\\d{4}(?:[ -]\\d{4}){3}(?:[ -]?\\d{1,3})?|\\d{4}[ -]\\d{6}[ -]\\d{4,5})\\b",
+        add("credit_card", "\\b(?:[2-6]\\d{12,18}|[2-6]\\d{3}(?:[ -]\\d{4}){3}(?:[ -]?\\d{1,3})?|[2-6]\\d{3}[ -]\\d{6}[ -]\\d{4,5})\\b",
             new LuhnValidator(), 0);
         add("anthropic_api_key", "\\bsk-ant-[a-z]+\\d{2}-[A-Za-z0-9_-]{20,}", null, 0);
         add("openai_api_key", "\\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})", null, 0);

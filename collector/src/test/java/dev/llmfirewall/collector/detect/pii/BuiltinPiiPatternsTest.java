@@ -76,6 +76,12 @@ class BuiltinPiiPatternsTest {
     }
 
     @Test
+    void creditCardRequiresAPaymentNetworkPrefix() {
+        // Both pass Luhn: a millisecond timestamp and a number no payment network issues.
+        assertEquals(List.of(), hits("ts=1798425381561 id=7512345678905"));
+    }
+
+    @Test
     void creditCardIgnoresRunsOfShortNumbers() {
         // 18 digits that pass Luhn, but not in a card layout.
         assertEquals(List.of(), hits("000-12-3456 666-12-3456"));
