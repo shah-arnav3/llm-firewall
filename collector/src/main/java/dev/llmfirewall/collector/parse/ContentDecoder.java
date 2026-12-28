@@ -29,26 +29,43 @@ import java.util.zip.InflaterInputStream;
  * set. The br decoder cannot tell a stream that ends early from a corrupt one, so a
  * truncated br body fails with {@code decode:corrupt}; the capture's own truncated flag
  * tells the two apart.
+ *
+ * <p>zstd is decoded by a native library. If it cannot load, for example because its
+ * extracted copy was deleted or blocked, a zstd body fails with {@code decode:unavailable}
+ * instead of the error escaping and stopping the thread that reads captures.
  */
 public final class ContentDecoder {
 
     /** The decoded body. {@code truncated}: cut at the cap. {@code incomplete}: the encoded input ended mid-stream. */
     public record Decoded(byte[] data, boolean truncated, boolean incomplete) {}
 
+    /** Opens a zstd decoding stream; it may throw a LinkageError if the native library cannot load. */
+    interface ZstdStreams {
+        InputStream open(InputStream in) throws IOException;
+    }
+
     private final int maxDecodedBytes;
+    private final ZstdStreams zstd;
 
     /** @throws IllegalArgumentException if {@code maxDecodedBytes} is not positive */
     public ContentDecoder(int maxDecodedBytes) {
+        this(maxDecodedBytes, ZstdInputStreamNoFinalizer::new);
+    }
+
+    /** Tests only: decodes zstd with the given streams. */
+    ContentDecoder(int maxDecodedBytes, ZstdStreams zstd) {
         if (maxDecodedBytes <= 0) {
             throw new IllegalArgumentException("maxDecodedBytes must be positive: " + maxDecodedBytes);
         }
         this.maxDecodedBytes = maxDecodedBytes;
+        this.zstd = zstd;
     }
 
     /**
      * @param contentEncoding the raw header value, or null for identity
      * @throws ParseException {@code decode:unsupported} for a coding not listed above,
-     *     or {@code decode:corrupt} for input that is not valid in its coding
+     *     {@code decode:corrupt} for input that is not valid in its coding, or
+     *     {@code decode:unavailable} for zstd when its native library cannot load
      */
     public Decoded decode(byte[] body, String contentEncoding) throws ParseException {
         final List<String> codings = codings(contentEncoding);
@@ -88,7 +105,7 @@ public final class ContentDecoder {
                 case "gzip", "x-gzip" -> new GZIPInputStream(in);
                 case "deflate" -> new InflaterInputStream(in, inflater);
                 case "br" -> new BrotliInputStream(in);
-                case "zstd" -> new TruncationAsEof(new ZstdInputStreamNoFinalizer(in));
+                case "zstd" -> new TruncationAsEof(zstd.open(in));
                 default -> throw new ParseException("decode:unsupported");
             }) {
             return readCapped(decoded);
@@ -96,6 +113,8 @@ public final class ContentDecoder {
             return new Decoded(new byte[0], false, true);  // Too short even for the gzip header.
         } catch (IOException e) {
             throw new ParseException("decode:corrupt");
+        } catch (LinkageError e) {
+            throw new ParseException("decode:unavailable");
         } finally {
             if (inflater != null) {
                 inflater.end();

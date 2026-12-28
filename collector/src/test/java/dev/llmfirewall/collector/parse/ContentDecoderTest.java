@@ -74,6 +74,15 @@ class ContentDecoderTest {
     }
 
     @Test
+    void aZstdLibraryThatCannotLoadIsAFailureNotACrash() {
+        final ContentDecoder broken = new ContentDecoder(1 << 20, in -> {
+            throw new UnsatisfiedLinkError("no native zstd");
+        });
+        final ParseException e = assertThrows(ParseException.class, () -> broken.decode(new byte[] {1, 2, 3}, "zstd"));
+        assertEquals("decode:unavailable", e.code());
+    }
+
+    @Test
     void decodesBrotli() throws Exception {
         final ContentDecoder.Decoded d = decoder.decode(sseBrotli(), "br");
         assertArrayEquals(sse(), d.data());
