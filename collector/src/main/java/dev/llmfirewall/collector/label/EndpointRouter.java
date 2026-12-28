@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
  *  POST claude.ai         /api/organizations/{org}/chat_conversations/{conv}/title       title
  *  POST claude.ai         /api/organizations/{org}/dust/generate_title_and_branch        generate_title
  *  POST claude.ai         /api/organizations/{org}/conversations/{conv}/wiggle/upload-file  upload
+ *  POST claude.ai         /api/{org}/upload                                              upload
  *  POST api.anthropic.com /v1/messages                                                   messages_api
  *  POST claude.ai         /api/event_logging/v2/batch                                    telemetry
  *  POST api.anthropic.com /api/event_logging/v2/batch                                    telemetry
@@ -41,6 +42,7 @@ public final class EndpointRouter {
         route("title", "claude.ai", "POST", "/api/organizations/{org}/chat_conversations/{conv}/title"),
         route("generate_title", "claude.ai", "POST", "/api/organizations/{org}/dust/generate_title_and_branch"),
         route("upload", "claude.ai", "POST", "/api/organizations/{org}/conversations/{conv}/wiggle/upload-file"),
+        route("upload", "claude.ai", "POST", "/api/{org}/upload"),
         route("messages_api", "api.anthropic.com", "POST", "/v1/messages"),
         route("telemetry", "claude.ai", "POST", "/api/event_logging/v2/batch"),
         route("telemetry", "api.anthropic.com", "POST", "/api/event_logging/v2/batch"),

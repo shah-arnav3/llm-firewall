@@ -34,6 +34,9 @@ class EndpointRouterTest {
                                                 "/api/organizations/" + ORG + "/conversations/" + CONV + "/wiggle/upload-file");
         assertEquals("upload", upload.name());
         assertEquals(Map.of("org", ORG, "conv", CONV), upload.pathParams());
+        final EndpointKey appUpload = router.route("claude.ai", "POST", "/api/" + ORG + "/upload");
+        assertEquals("upload", appUpload.name());
+        assertEquals(Map.of("org", ORG), appUpload.pathParams());
         final EndpointKey messages = router.route("API.Anthropic.com", "post", "/v1/messages?beta=true");
         assertEquals("messages_api", messages.name());
         assertEquals("api.anthropic.com", messages.host());
