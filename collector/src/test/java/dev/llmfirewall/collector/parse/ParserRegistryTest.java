@@ -148,6 +148,17 @@ class ParserRegistryTest {
     }
 
     @Test
+    void keepsTheBase64FramesBeforeACutLastEvent() {
+        final String one = java.util.Base64.getEncoder().encodeToString(new byte[] {0, 0, 0, 0, 4, 0x0A, 0x02, 'h', 'i'});
+        final String two = java.util.Base64.getEncoder().encodeToString(new byte[] {0, 0, 0, 0, 4, 0x0A, 0x02, 'y', 'o'});
+        final ParsedBody parsed = registry.parseBody(body("data: " + one + "\n\ndata: " + two.substring(0, 6)),
+                                                     "text/event-stream", null, "resp");
+        assertEquals(1, parsed.parts().get(0).json().size());
+        assertEquals("hi", parsed.parts().get(0).json().get(0).get("f1").textValue());
+        assertTrue(parsed.incomplete());
+    }
+
+    @Test
     void anOmittedOrEmptyBodyGivesNothing() {
         assertEquals(ParsedBody.EMPTY, registry.parseBody(Body.newBuilder().setOmitted(true).setTotalBytes(9).build(),
                                                           "application/json", null, "req"));

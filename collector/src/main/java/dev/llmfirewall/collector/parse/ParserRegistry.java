@@ -93,10 +93,11 @@ public final class ParserRegistry {
                 protoType = ProtoBodyParser.CONNECT_STREAM;
             } else {
                 events = sse.events(decoded.data());
-                final byte[] frames = base64Frames(events);
+                final Base64Frames frames = base64Frames(events);
                 if (frames != null) {
                     protoType = ProtoBodyParser.CONNECT_STREAM;
-                    protoData = frames;
+                    protoData = frames.data();
+                    incomplete |= !frames.complete();
                 }
             }
         }
@@ -170,29 +171,39 @@ public final class ParserRegistry {
         return new ParsedBody(List.copyOf(parts), List.copyOf(failures), incomplete || !result.complete());
     }
 
+    /** Connect frames joined from base64 events; {@code complete} is false if a cut last event was left out. */
+    private record Base64Frames(byte[] data, boolean complete) {}
+
     /**
      * The frames of an event stream whose every event is one Connect frame in base64, as
-     * the claude.ai app sends its replies, joined into one Connect stream; else null.
+     * the claude.ai app sends its replies, joined into one Connect stream; else null. A
+     * stream cut short ends with an incomplete event: it is left out if it is not a whole
+     * frame, so the frames before it are still read.
      */
-    private static byte[] base64Frames(List<SseStreamParser.SseEvent> events) {
-        if (events.isEmpty()) {
-            return null;
-        }
+    private static Base64Frames base64Frames(List<SseStreamParser.SseEvent> events) {
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (SseStreamParser.SseEvent event : events) {
-            final byte[] frame;
-            try {
-                frame = Base64.getDecoder().decode(event.data());
-            } catch (IllegalArgumentException e) {
-                return null;
-            }
-            if (!ProtoBodyParser.isConnectStream(frame)
-                || ByteBuffer.wrap(frame, 1, 4).getInt() != frame.length - ProtoBodyParser.ENVELOPE_HEADER) {
-                return null;
+        for (int i = 0; i < events.size(); i++) {
+            final byte[] frame = frame(events.get(i).data());
+            if (frame == null) {
+                final boolean cutLast = i == events.size() - 1 && !events.get(i).complete() && i > 0;
+                return cutLast ? new Base64Frames(out.toByteArray(), false) : null;
             }
             out.writeBytes(frame);
         }
-        return out.toByteArray();
+        return events.isEmpty() ? null : new Base64Frames(out.toByteArray(), true);
+    }
+
+    /** The bytes of a base64 string that holds exactly one Connect frame, else null. */
+    private static byte[] frame(String base64) {
+        final byte[] frame;
+        try {
+            frame = Base64.getDecoder().decode(base64);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        final boolean whole = ProtoBodyParser.isConnectStream(frame)
+            && ByteBuffer.wrap(frame, 1, 4).getInt() == frame.length - ProtoBodyParser.ENVELOPE_HEADER;
+        return whole ? frame : null;
     }
 
     /** Whether any byte is a control character other than tab, newline and carriage return. */
