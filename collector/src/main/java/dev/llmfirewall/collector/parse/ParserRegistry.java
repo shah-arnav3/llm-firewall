@@ -3,10 +3,12 @@ package dev.llmfirewall.collector.parse;
 import dev.llmfirewall.collector.coverage.CoverageCounters;
 import dev.llmfirewall.collector.coverage.CoverageMetric;
 import dev.llmfirewall.proto.v1.Body;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 
@@ -25,7 +27,8 @@ import java.util.Locale;
  *   <li>protobuf types ({@link ProtoBodyParser#supports}): one JSON part holding the
  *       decoded tree. A Connect stream cut inside a frame is incomplete. The claude.ai
  *       app labels its Connect reply stream {@code text/event-stream}, so an event
- *       stream that starts with a Connect frame header is read as one too.</li>
+ *       stream that starts with a Connect frame header is read as one too, and so is
+ *       one whose every event is a single Connect frame in base64.</li>
  *   <li>An event stream that yields no events and holds control characters is some
  *       other binary format: it fails with {@code sse:not_text}, so it is not missed silently.</li>
  *   <li>anything else: one BINARY_SKIPPED part, counted as BODY_SKIPPED[media type]
@@ -82,9 +85,21 @@ public final class ParserRegistry {
         if (mediaType.equals("multipart/form-data")) {
             return multipart(decoded.data(), contentType, location, incomplete);
         }
-        final String protoType = ProtoBodyParser.supports(mediaType) ? mediaType
-            : mediaType.equals("text/event-stream") && ProtoBodyParser.isConnectStream(decoded.data())
-                ? ProtoBodyParser.CONNECT_STREAM : null;
+        String protoType = ProtoBodyParser.supports(mediaType) ? mediaType : null;
+        byte[] protoData = decoded.data();
+        List<SseStreamParser.SseEvent> events = null;
+        if (mediaType.equals("text/event-stream")) {
+            if (ProtoBodyParser.isConnectStream(decoded.data())) {
+                protoType = ProtoBodyParser.CONNECT_STREAM;
+            } else {
+                events = sse.events(decoded.data());
+                final byte[] frames = base64Frames(events);
+                if (frames != null) {
+                    protoType = ProtoBodyParser.CONNECT_STREAM;
+                    protoData = frames;
+                }
+            }
+        }
         final ParsedPart part;
         if (JsonBodyParser.supports(contentType)) {
             try {
@@ -95,14 +110,13 @@ public final class ParserRegistry {
         } else if (protoType != null) {
             final ProtoBodyParser.Result result;
             try {
-                result = proto.parse(decoded.data(), protoType, frameEncoding);
+                result = proto.parse(protoData, protoType, frameEncoding);
             } catch (ParseException e) {
                 return failed(e.code(), incomplete);
             }
             part = new ParsedPart(ParsedPart.Kind.JSON, location, mediaType, result.tree(), null, null);
             incomplete |= !result.complete();
         } else if (mediaType.equals("text/event-stream")) {
-            final List<SseStreamParser.SseEvent> events = sse.events(decoded.data());
             if (events.isEmpty() && hasControlBytes(decoded.data())) {
                 return failed("sse:not_text", incomplete);
             }
@@ -154,6 +168,31 @@ public final class ParserRegistry {
             }
         }
         return new ParsedBody(List.copyOf(parts), List.copyOf(failures), incomplete || !result.complete());
+    }
+
+    /**
+     * The frames of an event stream whose every event is one Connect frame in base64, as
+     * the claude.ai app sends its replies, joined into one Connect stream; else null.
+     */
+    private static byte[] base64Frames(List<SseStreamParser.SseEvent> events) {
+        if (events.isEmpty()) {
+            return null;
+        }
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (SseStreamParser.SseEvent event : events) {
+            final byte[] frame;
+            try {
+                frame = Base64.getDecoder().decode(event.data());
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+            if (!ProtoBodyParser.isConnectStream(frame)
+                || ByteBuffer.wrap(frame, 1, 4).getInt() != frame.length - ProtoBodyParser.ENVELOPE_HEADER) {
+                return null;
+            }
+            out.writeBytes(frame);
+        }
+        return out.toByteArray();
     }
 
     /** Whether any byte is a control character other than tab, newline and carriage return. */

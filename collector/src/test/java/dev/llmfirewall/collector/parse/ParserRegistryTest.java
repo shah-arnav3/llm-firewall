@@ -136,6 +136,18 @@ class ParserRegistryTest {
     }
 
     @Test
+    void readsAnEventStreamOfBase64ConnectFrames() {
+        final String one = java.util.Base64.getEncoder().encodeToString(new byte[] {0, 0, 0, 0, 4, 0x0A, 0x02, 'h', 'i'});
+        final String two = java.util.Base64.getEncoder().encodeToString(new byte[] {0, 0, 0, 0, 4, 0x0A, 0x02, 'y', 'o'});
+        final ParsedPart part = registry.parseBody(body("data: " + one + "\n\ndata: " + two + "\n\n"), "text/event-stream",
+                                                   null, "resp").parts().get(0);
+        assertEquals(ParsedPart.Kind.JSON, part.kind());
+        assertEquals("yo", part.json().get(1).get("f1").textValue());
+        assertEquals(ParsedPart.Kind.SSE_STREAM, registry.parseBody(body("data: dGVzdA==\n\n"), "text/event-stream", null, "resp")
+            .parts().get(0).kind(), "base64 that is not a frame stays an event");
+    }
+
+    @Test
     void anOmittedOrEmptyBodyGivesNothing() {
         assertEquals(ParsedBody.EMPTY, registry.parseBody(Body.newBuilder().setOmitted(true).setTotalBytes(9).build(),
                                                           "application/json", null, "req"));

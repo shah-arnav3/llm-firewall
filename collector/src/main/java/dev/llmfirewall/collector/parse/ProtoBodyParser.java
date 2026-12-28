@@ -50,7 +50,8 @@ public final class ProtoBodyParser {
 
     private static final int FLAG_COMPRESSED = 0x01;
     private static final int FLAG_END_STREAM = 0x02;
-    private static final int ENVELOPE_HEADER = 5;
+    /** Bytes before each Connect frame's message: one flag byte and a four-byte length. */
+    static final int ENVELOPE_HEADER = 5;
     private static final byte FIELD_1_LENGTH_DELIMITED = 0x0A;
 
     /**
