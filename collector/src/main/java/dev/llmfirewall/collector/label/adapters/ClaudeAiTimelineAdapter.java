@@ -9,6 +9,7 @@ import dev.llmfirewall.collector.parse.ParsedBody;
 import dev.llmfirewall.collector.parse.ParsedPart;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,32 +18,36 @@ import java.util.TreeSet;
 
 /**
  * The claude.ai app's conversation stream, {@code ConversationService/StreamTimeline}
- * (mapping v1, from the 2026-12-11 live runs). Its reply is a Connect stream of protobuf
- * frames, decoded without a schema, so fields are numbered:
+ * (mapping v2, from the 2026-12-11 and 2026-12-28 live runs). Its reply is a Connect
+ * stream of protobuf frames, decoded without a schema, so fields are numbered:
  * <pre>
- *  $[].f1.f1.f4        message entries: f1 message id, f4 role (1 user, 2 assistant)
- *  $[].f1.f1.f5        content blocks:  f2 message id, f10.f1 kind (1 thinking, 2 text)
+ *  $[].f1.f1.f4        message entries: f1 message id, f5 model (assistant only)
+ *  $[].f1.f1.f5        content blocks:  f1 block id, f2 message id, f10.f1 kind
+ *                        (1 thinking, 2 text), f24 generation state (assistant only)
  *       .f9              text of a text block                         the message's role
  *       .f12[].f1        summaries of a thinking block                the message's role
- *  $[].f1.f2.f2        a streamed chunk of a block's text             UNKNOWN (copied below)
+ *  $[].f1.f2           a streamed chunk: f1 block id, f2 text         UNKNOWN (copied above)
  * </pre>
- * A role becomes USER_TYPED or MODEL_OUTPUT. Blocks are sent again as they grow, so only
- * each block's last copy in the reply is labeled; earlier copies and the streamed chunks
- * hold the same text and stay UNKNOWN, which no inbound detector reads, so the text is
- * scanned once and whole. A block whose message has no role in this reply is UNKNOWN,
- * reported as {@code resp:$[].f1.f1.f5(unlinked)}. Every other string is UNKNOWN and not
- * reported: the schema survey records these frames' shape. The request, which only
- * subscribes to the conversation, is UNKNOWN in full. Stateless and thread-safe.
+ * No field names the role, so a message is the assistant's if this reply shows any sign
+ * of generation for it: a model on its entry, a thinking block, a text block with a
+ * generation state, or a streamed chunk of one of its blocks. Each sign was present for
+ * every reply and absent for every typed message in the live runs; other messages are the
+ * user's. The roles become MODEL_OUTPUT and USER_TYPED. Blocks are sent again as they
+ * grow, so only each block's last copy in the reply is labeled; earlier copies and the
+ * streamed chunks hold the same text and stay UNKNOWN, which no inbound detector reads,
+ * so the text is scanned once and whole. A block without a message id is UNKNOWN,
+ * reported as {@code resp:$[].f1.f1.f5(unlinked)}, and a block of another kind is
+ * UNKNOWN, reported as {@code resp:$[].f1.f1.f5(kind <n>)}. Every other string is
+ * UNKNOWN and not reported: the schema survey records these frames' shape. The request,
+ * which only subscribes to the conversation, is UNKNOWN in full. Stateless and thread-safe.
  */
 public final class ClaudeAiTimelineAdapter {
 
     public static final String ID = "claude-ai.timeline";
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     static final String UNLINKED = "resp:$[].f1.f1.f5(unlinked)";
 
-    private static final int ROLE_USER = 1;
-    private static final int ROLE_ASSISTANT = 2;
     private static final int KIND_THINKING = 1;
     private static final int KIND_TEXT = 2;
 
@@ -73,16 +78,9 @@ public final class ClaudeAiTimelineAdapter {
         return new LabelResult(List.copyOf(segments), Set.copyOf(unknown), attributes());
     }
 
-    /** The source of each block text location that is a block's last copy and linked to a role. */
+    /** The source of each block text location that is a block's last copy. */
     private static Map<String, Source> blockLabels(JsonNode frames, String root, TreeSet<String> unknown) {
-        final Map<String, Integer> roles = new HashMap<>();
-        for (JsonNode frame : frames) {
-            for (Entry message : entries(frame.path("f1").path("f1").path("f4"), "")) {
-                if (message.node().path("f1").isTextual() && message.node().path("f4").isIntegralNumber()) {
-                    roles.put(message.node().path("f1").textValue(), message.node().path("f4").intValue());
-                }
-            }
-        }
+        final Set<String> assistant = assistantMessages(frames);
         final Map<String, Map<String, Source>> lastCopy = new HashMap<>();
         for (int i = 0; i < frames.size(); i++) {
             final String blocksPath = root + "[" + i + "].f1.f1.f5";
@@ -90,15 +88,15 @@ public final class ClaudeAiTimelineAdapter {
                 final JsonNode node = block.node();
                 final int kind = node.path("f10").path("f1").asInt(0);
                 if (kind != KIND_TEXT && kind != KIND_THINKING) {
+                    unknown.add("resp:$[].f1.f1.f5(kind " + kind + ")");
                     continue;
                 }
-                final Integer role = roles.get(node.path("f2").asText(""));
-                final Source source = role == null ? Source.UNKNOWN
-                    : role == ROLE_USER ? Source.USER_TYPED
-                    : role == ROLE_ASSISTANT ? Source.MODEL_OUTPUT : Source.UNKNOWN;
-                if (source == Source.UNKNOWN) {
+                final String message = node.path("f2").asText("");
+                if (message.isEmpty()) {
                     unknown.add(UNLINKED);
+                    continue;
                 }
+                final Source source = assistant.contains(message) ? Source.MODEL_OUTPUT : Source.USER_TYPED;
                 final Map<String, Source> texts = new HashMap<>();
                 if (kind == KIND_TEXT) {
                     texts.put(block.path() + ".f9", source);
@@ -113,6 +111,32 @@ public final class ClaudeAiTimelineAdapter {
         final Map<String, Source> labels = new HashMap<>();
         lastCopy.values().forEach(labels::putAll);
         return labels;
+    }
+
+    /** The ids of messages this reply shows being generated. */
+    private static Set<String> assistantMessages(JsonNode frames) {
+        final Set<String> streamedBlocks = new HashSet<>();
+        final Set<String> out = new HashSet<>();
+        for (JsonNode frame : frames) {
+            streamedBlocks.add(frame.path("f1").path("f2").path("f1").asText(""));
+            for (Entry message : entries(frame.path("f1").path("f1").path("f4"), "")) {
+                if (message.node().path("f5").isTextual()) {
+                    out.add(message.node().path("f1").asText(""));
+                }
+            }
+        }
+        streamedBlocks.remove("");
+        for (JsonNode frame : frames) {
+            for (Entry block : entries(frame.path("f1").path("f1").path("f5"), "")) {
+                final JsonNode node = block.node();
+                if (node.path("f10").path("f1").asInt(0) == KIND_THINKING || node.has("f24")
+                    || streamedBlocks.contains(node.path("f1").asText(""))) {
+                    out.add(node.path("f2").asText(""));
+                }
+            }
+        }
+        out.remove("");
+        return out;
     }
 
     private record Entry(JsonNode node, String path) {}

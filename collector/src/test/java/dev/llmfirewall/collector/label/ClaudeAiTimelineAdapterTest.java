@@ -31,15 +31,14 @@ class ClaudeAiTimelineAdapterTest {
     @Test
     void labelsTheLastCopyOfEachBlockByItsMessageRole() throws ParseException {
         final LabelResult result = adapter.labelResponse(frames("["
-            + "{'f1':{'f1':{'f4':[{'f1':'m-user','f4':1},{'f1':'m-model','f4':2}],"
+            + "{'f1':{'f1':{'f4':{'f1':'m-user','f4':1},"
             + "'f5':{'f1':'b-user','f2':'m-user','f10':{'f1':2},'f9':'hello'}}}},"
             + "{'f1':{'f1':{'f5':{'f1':'b-text','f2':'m-model','f10':{'f1':2},'f9':'Tea'}}}},"
             + "{'f1':{'f2':{'f1':'b-text','f2':' came'}}},"
-            + "{'f1':{'f1':{'f5':[{'f1':'b-think','f2':'m-model','f10':{'f1':1},'f12':[{'f1':'pondering'}]},"
-            + "{'f1':'b-text','f2':'m-model','f10':{'f1':2},'f9':'Tea came'}]}}}]"));
+            + "{'f1':{'f1':{'f4':{'f1':'m-model','f4':1},"
+            + "'f5':{'f1':'b-text','f2':'m-model','f10':{'f1':2},'f9':'Tea came'}}}}]"));
         assertEquals(List.of(
-            seg(Source.UNKNOWN, "m-user", "resp:$[0].f1.f1.f4[0].f1"),
-            seg(Source.UNKNOWN, "m-model", "resp:$[0].f1.f1.f4[1].f1"),
+            seg(Source.UNKNOWN, "m-user", "resp:$[0].f1.f1.f4.f1"),
             seg(Source.UNKNOWN, "b-user", "resp:$[0].f1.f1.f5.f1"),
             seg(Source.UNKNOWN, "m-user", "resp:$[0].f1.f1.f5.f2"),
             seg(Source.USER_TYPED, "hello", "resp:$[0].f1.f1.f5.f9"),
@@ -48,21 +47,35 @@ class ClaudeAiTimelineAdapterTest {
             seg(Source.UNKNOWN, "Tea", "resp:$[1].f1.f1.f5.f9"),
             seg(Source.UNKNOWN, "b-text", "resp:$[2].f1.f2.f1"),
             seg(Source.UNKNOWN, " came", "resp:$[2].f1.f2.f2"),
-            seg(Source.UNKNOWN, "b-think", "resp:$[3].f1.f1.f5[0].f1"),
-            seg(Source.UNKNOWN, "m-model", "resp:$[3].f1.f1.f5[0].f2"),
-            seg(Source.MODEL_OUTPUT, "pondering", "resp:$[3].f1.f1.f5[0].f12[0].f1"),
-            seg(Source.UNKNOWN, "b-text", "resp:$[3].f1.f1.f5[1].f1"),
-            seg(Source.UNKNOWN, "m-model", "resp:$[3].f1.f1.f5[1].f2"),
-            seg(Source.MODEL_OUTPUT, "Tea came", "resp:$[3].f1.f1.f5[1].f9")), result.segments());
+            seg(Source.UNKNOWN, "m-model", "resp:$[3].f1.f1.f4.f1"),
+            seg(Source.UNKNOWN, "b-text", "resp:$[3].f1.f1.f5.f1"),
+            seg(Source.UNKNOWN, "m-model", "resp:$[3].f1.f1.f5.f2"),
+            seg(Source.MODEL_OUTPUT, "Tea came", "resp:$[3].f1.f1.f5.f9")), result.segments(),
+            "a finished reply has the same status as a typed message; the streamed chunk marks it");
         assertEquals(Set.of(), result.unknownFieldPaths());
     }
 
     @Test
-    void aBlockWhoseMessageHasNoRoleIsUnknownAndReported() throws ParseException {
+    void eachSignOfGenerationMarksTheAssistant() throws ParseException {
+        for (String sign : List.of(
+                "{'f1':{'f1':{'f4':{'f1':'m','f5':'model-name'}}}}",
+                "{'f1':{'f1':{'f5':{'f1':'t','f2':'m','f10':{'f1':1},'f12':{'f1':'pondering'}}}}}",
+                "{'f1':{'f1':{'f5':{'f1':'x','f2':'m','f10':{'f1':2},'f9':'other','f24':3}}}}",
+                "{'f1':{'f2':{'f1':'b','f2':'chunk'}}}")) {
+            final LabelResult result = adapter.labelResponse(frames(
+                "[" + sign + ",{'f1':{'f1':{'f5':{'f1':'b','f2':'m','f10':{'f1':2},'f9':'reply'}}}}]"));
+            assertEquals(List.of(Source.MODEL_OUTPUT), result.segments().stream()
+                .filter(s -> s.text().equals("reply")).map(Segment::source).toList(), sign);
+        }
+    }
+
+    @Test
+    void blocksWithoutAMessageOrOfAnotherKindAreUnknownAndReported() throws ParseException {
         final LabelResult result = adapter.labelResponse(frames(
-            "[{'f1':{'f1':{'f5':{'f1':'b','f2':'m-elsewhere','f10':{'f1':2},'f9':'text'}}}}]"));
-        assertEquals(seg(Source.UNKNOWN, "text", "resp:$[0].f1.f1.f5.f9"), result.segments().get(2));
-        assertEquals(Set.of("resp:$[].f1.f1.f5(unlinked)"), result.unknownFieldPaths());
+            "[{'f1':{'f1':{'f5':[{'f1':'b','f10':{'f1':2},'f9':'orphan'},{'f1':'c','f2':'m','f10':{'f1':7},'f9':'new'}]}}}]"));
+        assertEquals(List.of(Source.UNKNOWN, Source.UNKNOWN), result.segments().stream()
+            .filter(s -> s.location().endsWith(".f9")).map(Segment::source).toList());
+        assertEquals(Set.of("resp:$[].f1.f1.f5(unlinked)", "resp:$[].f1.f1.f5(kind 7)"), result.unknownFieldPaths());
     }
 
     @Test
