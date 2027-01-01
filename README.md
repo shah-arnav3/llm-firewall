@@ -519,10 +519,11 @@ built as coverage-guided libFuzzer binaries and take the same flags.
 
 So far the collector receives the proxy's records on its socket, decodes and parses
 the HTTP bodies (JSON, SSE, multipart, text, and protobuf without its schema, which
-the claude.ai app now uses for conversations), labels their text by source, and runs the built-in regex PII
-patterns, the injection phrase heuristics, the hidden-content checks (invisible
-characters, encoded blobs and CSS/HTML-hidden text) and the exfil link detector over
-it. It stores each exchange's events (metadata only) and its findings (masked
+the claude.ai app now uses for conversations), labels their text by source, and runs
+the regex PII patterns (the built-ins listed in `detect.pii.builtin` plus any
+`detect.pii.custom_patterns`), the injection phrase heuristics, the hidden-content
+checks (invisible characters, encoded blobs and CSS/HTML-hidden text) and the exfil
+link detector over it, as the config's `collector` and `detect` sections set. It stores each exchange's events (metadata only) and its findings (masked
 previews and excerpts, never the matched text) in SQLite at `store.database_path`,
 mode 0600, and deletes them after `store.retention_days`. It also counts what it sees:
 records by kind, capture-id gaps, the proxy's own drop and error counters, parse

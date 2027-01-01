@@ -7,11 +7,11 @@ import dev.llmfirewall.collector.coverage.CoverageMetric;
 import dev.llmfirewall.collector.coverage.ProxyStatsRecorder;
 import dev.llmfirewall.collector.detect.Detection;
 import dev.llmfirewall.collector.detect.DetectionEngine;
+import dev.llmfirewall.collector.detect.Detector;
 import dev.llmfirewall.collector.detect.SegmentDeduplicator;
 import dev.llmfirewall.collector.detect.exfil.ExfilLinkDetector;
 import dev.llmfirewall.collector.detect.injection.HeuristicPhraseDetector;
 import dev.llmfirewall.collector.detect.injection.HiddenContentDetector;
-import dev.llmfirewall.collector.detect.pii.BuiltinPiiPatterns;
 import dev.llmfirewall.collector.detect.pii.RegexPiiDetector;
 import dev.llmfirewall.collector.event.Event;
 import dev.llmfirewall.collector.event.EventClassifier;
@@ -46,10 +46,10 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -65,9 +65,10 @@ import java.util.stream.Collectors;
  *   <li>route the request, survey the bodies' JSON shape on routed endpoints, and label
  *       their text, counting unknown endpoints, schema drift, adapter failures and
  *       segments by source;</li>
- *   <li>run the built-in regex PII patterns, the injection phrase heuristics, the
- *       hidden-content checks and the exfil link detector over the segments, counting
- *       detections by category, subtype, source and endpoint name;</li>
+ *   <li>run the configured regex PII patterns (built-in and custom), the injection
+ *       phrase heuristics and hidden-content checks unless the config turns them off, and
+ *       the exfil link detector over the segments, counting detections by category,
+ *       subtype, source and endpoint name;</li>
  *   <li>store the exchange's events with their masked findings in SQLite.</li>
  * </ul>
  * It also records coverage (capture-id gaps and the proxy's own stats), logs and stores
@@ -81,12 +82,6 @@ public final class Collector implements AutoCloseable {
 
     /** Distinct dimensions kept per coverage metric between summaries. */
     static final int MAX_DIMENSIONS_PER_METRIC = 1000;
-    // Fixed until the detect section of the config is loaded: the example config's values.
-    static final int MIN_ENCODED_BLOB_CHARS = 512;
-    static final Set<String> EXFIL_ALLOWLISTED_DOMAINS = Set.of("claude.ai", "anthropic.com", "github.com", "wikipedia.org");
-    static final int EXFIL_MIN_QUERY_CHARS = 16;
-    /** The schema's limit on a stored excerpt. */
-    static final int EXCERPT_MAX_CHARS = 200;
 
     private static final System.Logger LOG = System.getLogger(Collector.class.getName());
 
@@ -119,15 +114,23 @@ public final class Collector implements AutoCloseable {
                                           coverage);
         this.survey = new SchemaSurvey(json, coverage);
         this.labeler = new Labeler(new AnthropicMessagesAdapter(new SseReplyAssembler(json)), coverage);
-        final RegexPiiDetector pii = new RegexPiiDetector(BuiltinPiiPatterns.select(BuiltinPiiPatterns.allNames()));
+        final CollectorConfig.Detect detect = config.detect();
+        final RegexPiiDetector pii = new RegexPiiDetector(detect.piiPatterns());
+        final List<Detector> injection = new ArrayList<>();
+        if (detect.injectionHeuristics()) {
+            injection.add(new HeuristicPhraseDetector());
+        }
+        if (detect.hiddenContent()) {
+            injection.add(new HiddenContentDetector(detect.minEncodedBlobChars()));
+        }
         this.detection = new DetectionEngine(
-            List.of(pii),
-            List.of(new HeuristicPhraseDetector(), new HiddenContentDetector(MIN_ENCODED_BLOB_CHARS)),
-            List.of(new ExfilLinkDetector(EXFIL_ALLOWLISTED_DOMAINS, EXFIL_MIN_QUERY_CHARS)),
+            List.of(pii), injection,
+            List.of(new ExfilLinkDetector(detect.exfilAllowlist(), detect.exfilMinQueryChars())),
             new SegmentDeduplicator(processing.dedupCacheEntries()), coverage);
         final PiiMasker masker = new PiiMasker();
-        this.assembler = new FindingAssembler(masker, new ExcerptBuilder(pii, masker, EXCERPT_MAX_CHARS), new LinkMasker(masker),
-                                              new ContentHasher(), clock);
+        // The excerpt masker uses the same patterns, so custom PII is masked in excerpts too.
+        this.assembler = new FindingAssembler(masker, new ExcerptBuilder(pii, masker, detect.excerptMaxChars()),
+                                              new LinkMasker(masker), new ContentHasher(), clock);
         this.storeConfig = config.store();
         this.clock = clock;
         this.receiver = new CaptureReceiver(config.ipc().socketDir(), config.ipc().socketName(),
