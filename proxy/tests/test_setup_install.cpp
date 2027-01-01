@@ -236,3 +236,21 @@ TEST(Installation, UndoReversesTheManifestAndKeepsFilesInstallDidNotCreate) {
                                      keychain))
       << "undo can be repeated";
 }
+
+TEST(InstallSteps, FindsJava21WithJavaHome) {
+  TempDir tmp;
+  writeText(tmp.path() / "java_home", "#!/bin/sh\n[ \"$1 $2\" = \"-v 21\" ] || exit 2\necho /Library/Java/jdk-21/Home\n");
+  fs::permissions(tmp.path() / "java_home", fs::perms::owner_all);
+  EXPECT_EQ(llmfw::setup::findJava21(tmp.path() / "java_home"), "/Library/Java/jdk-21/Home");
+  writeText(tmp.path() / "none", "#!/bin/sh\nexit 1\n");
+  fs::permissions(tmp.path() / "none", fs::perms::owner_all);
+  EXPECT_THROW((void)llmfw::setup::findJava21(tmp.path() / "none"), std::runtime_error);
+}
+
+TEST(RunToolOutput, ReadsOutputLargerThanAPipeBufferWithoutBlocking) {
+  TempDir tmp;
+  writeText(tmp.path() / "big", "#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\000' x\necho\n");
+  fs::permissions(tmp.path() / "big", fs::perms::owner_all);
+  const std::string out = llmfw::setup::runToolOutput(tmp.path() / "big", {});
+  EXPECT_EQ(out, std::string(200000, 'x')) << "and the trailing newline is removed";
+}

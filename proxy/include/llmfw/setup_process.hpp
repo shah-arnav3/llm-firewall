@@ -25,4 +25,9 @@ int runToolStatus(const std::filesystem::path& tool, const std::vector<std::stri
 void runTool(const std::filesystem::path& tool, const std::vector<std::string>& args,
              ToolOutput output = ToolOutput::kShared);
 
+/// As runTool, but returns what the tool wrote to stdout, with trailing newlines
+/// removed. Its stderr is shared with this process.
+/// @throws std::runtime_error as runTool does.
+[[nodiscard]] std::string runToolOutput(const std::filesystem::path& tool, const std::vector<std::string>& args);
+
 }  // namespace llmfw::setup

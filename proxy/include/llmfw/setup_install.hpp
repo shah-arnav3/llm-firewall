@@ -119,4 +119,8 @@ class Installation {
 void undo(const InstallManifest& manifest, const std::filesystem::path& manifest_path, const LaunchAgents& agents,
           KeychainTrust& keychain);
 
+/// Java 21's home directory, as `java_home -v 21` reports it.
+/// @throws std::runtime_error if no Java 21 is installed.
+[[nodiscard]] std::filesystem::path findJava21(const std::filesystem::path& java_home_tool = "/usr/libexec/java_home");
+
 }  // namespace llmfw::setup

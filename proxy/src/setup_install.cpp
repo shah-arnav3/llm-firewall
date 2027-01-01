@@ -207,4 +207,12 @@ void undo(const InstallManifest& manifest, const std::filesystem::path& manifest
   fs::remove(manifest_path);
 }
 
+std::filesystem::path findJava21(const std::filesystem::path& java_home_tool) {
+  try {
+    return runToolOutput(java_home_tool, {"-v", "21"});
+  } catch (const std::runtime_error&) {
+    throw std::runtime_error("Java 21 is not installed; the collector needs it (brew install openjdk@21)");
+  }
+}
+
 }  // namespace llmfw::setup
