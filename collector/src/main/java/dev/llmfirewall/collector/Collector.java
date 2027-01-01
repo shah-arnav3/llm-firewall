@@ -81,18 +81,12 @@ public final class Collector implements AutoCloseable {
 
     /** Distinct dimensions kept per coverage metric between summaries. */
     static final int MAX_DIMENSIONS_PER_METRIC = 1000;
-    // Fixed until the collector section of the config is loaded: the example config's values.
-    static final int MAX_DECODED_BODY_BYTES = 64 << 20;
-    static final int JSON_MAX_NESTING_DEPTH = 200;
-    static final int JSON_MAX_STRING_LENGTH = 32 << 20;
-    static final int DEDUP_CACHE_ENTRIES = 100_000;
+    // Fixed until the detect section of the config is loaded: the example config's values.
     static final int MIN_ENCODED_BLOB_CHARS = 512;
     static final Set<String> EXFIL_ALLOWLISTED_DOMAINS = Set.of("claude.ai", "anthropic.com", "github.com", "wikipedia.org");
     static final int EXFIL_MIN_QUERY_CHARS = 16;
     /** The schema's limit on a stored excerpt. */
     static final int EXCERPT_MAX_CHARS = 200;
-    static final int WORKER_THREADS = 2;
-    static final int WORK_QUEUE_CAPACITY = 256;
 
     private static final System.Logger LOG = System.getLogger(Collector.class.getName());
 
@@ -106,6 +100,7 @@ public final class Collector implements AutoCloseable {
     private final EventClassifier classifier = new EventClassifier();
     private final FindingAssembler assembler;
     private final CollectorConfig.Store storeConfig;
+    private final CollectorConfig.Processing processing;
     private final Clock clock;
     private SqliteStore store;
     private RetentionJob retention;
@@ -118,8 +113,10 @@ public final class Collector implements AutoCloseable {
         this.coverage = new CoverageCounters(MAX_DIMENSIONS_PER_METRIC, clock);
         this.summaryInterval = summaryInterval;
         final ProxyStatsRecorder stats = new ProxyStatsRecorder(coverage);
-        final JsonBodyParser json = new JsonBodyParser(JSON_MAX_NESTING_DEPTH, JSON_MAX_STRING_LENGTH);
-        this.parsers = new ParserRegistry(new ContentDecoder(MAX_DECODED_BODY_BYTES), json, new SseStreamParser(), coverage);
+        this.processing = config.processing();
+        final JsonBodyParser json = new JsonBodyParser(processing.jsonMaxNestingDepth(), processing.jsonMaxStringLength());
+        this.parsers = new ParserRegistry(new ContentDecoder(processing.maxDecodedBodyBytes()), json, new SseStreamParser(),
+                                          coverage);
         this.survey = new SchemaSurvey(json, coverage);
         this.labeler = new Labeler(new AnthropicMessagesAdapter(new SseReplyAssembler(json)), coverage);
         final RegexPiiDetector pii = new RegexPiiDetector(BuiltinPiiPatterns.select(BuiltinPiiPatterns.allNames()));
@@ -127,7 +124,7 @@ public final class Collector implements AutoCloseable {
             List.of(pii),
             List.of(new HeuristicPhraseDetector(), new HiddenContentDetector(MIN_ENCODED_BLOB_CHARS)),
             List.of(new ExfilLinkDetector(EXFIL_ALLOWLISTED_DOMAINS, EXFIL_MIN_QUERY_CHARS)),
-            new SegmentDeduplicator(DEDUP_CACHE_ENTRIES), coverage);
+            new SegmentDeduplicator(processing.dedupCacheEntries()), coverage);
         final PiiMasker masker = new PiiMasker();
         this.assembler = new FindingAssembler(masker, new ExcerptBuilder(pii, masker, EXCERPT_MAX_CHARS), new LinkMasker(masker),
                                               new ContentHasher(), clock);
@@ -161,7 +158,7 @@ public final class Collector implements AutoCloseable {
         store = SqliteStore.open(storeConfig.databasePath());
         retention = new RetentionJob(store, storeConfig.retentionDays(), clock);
         retention.start();
-        pipeline = new Pipeline<>(WORKER_THREADS, WORK_QUEUE_CAPACITY, this::handle, coverage);
+        pipeline = new Pipeline<>(processing.workerThreads(), processing.workQueueCapacity(), this::handle, coverage);
         receiver.start();
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> Thread.ofPlatform().daemon().name("summary").unstarted(r));
         scheduler.scheduleAtFixedRate(this::logSummary, summaryInterval.toMillis(), summaryInterval.toMillis(),

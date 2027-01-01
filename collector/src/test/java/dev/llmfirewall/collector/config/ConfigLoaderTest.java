@@ -35,12 +35,14 @@ class ConfigLoaderTest {
         assertEquals(cfg.ipc().socketDir().resolve("capture.sock"), cfg.ipc().socketPath());
         assertEquals(new CollectorConfig.Store(HOME.resolve("Library/Application Support/llm-firewall/llm-firewall.db"), 90),
                      cfg.store());
+        assertEquals(CollectorConfig.Processing.DEFAULTS, cfg.processing(), "the defaults match the example config");
     }
 
     @Test
     void appliesDefaults() throws IOException {
         final CollectorConfig cfg = ConfigLoader.load(write("version: 1\nipc:\n  socket_dir: /tmp/run\n"));
         assertEquals(new CollectorConfig.Ipc(Path.of("/tmp/run"), "capture.sock", 20 << 20), cfg.ipc());
+        assertEquals(CollectorConfig.Processing.DEFAULTS, cfg.processing());
         assertEquals(new CollectorConfig.Store(HOME.resolve("Library/Application Support/llm-firewall/llm-firewall.db"), 90),
                      cfg.store());
     }
@@ -61,6 +63,20 @@ class ConfigLoaderTest {
                      failure(ipc + "store:\n  retention_days: 0\n"));
         assertEquals("store.retention_days: must be a positive integer below 2^31",
                      failure(ipc + "store:\n  retention_days: ninety\n"));
+    }
+
+    @Test
+    void readsAndChecksTheCollectorSection() throws IOException {
+        final String ipc = "version: 1\nipc:\n  socket_dir: /tmp/run\n";
+        final CollectorConfig cfg = ConfigLoader.load(write(ipc + "collector:\n  worker_threads: 4\n  work_queue_capacity: 8\n"
+            + "  max_decoded_body_bytes: 1024\n  json_max_nesting_depth: 10\n  json_max_string_length: 99\n"
+            + "  dedup_cache_entries: 5\n  tika:\n    pool_size: 2\n"));
+        assertEquals(new CollectorConfig.Processing(4, 8, 1024, 10, 99, 5), cfg.processing());
+        assertEquals("collector: must be a mapping", failure(ipc + "collector: 3\n"));
+        assertEquals("collector.worker_threads: must be a positive integer below 2^31",
+                     failure(ipc + "collector:\n  worker_threads: 0\n"));
+        assertEquals("collector.json_max_string_length: must be a positive integer below 2^31",
+                     failure(ipc + "collector:\n  json_max_string_length: big\n"));
     }
 
     @Test
