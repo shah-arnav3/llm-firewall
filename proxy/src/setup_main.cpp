@@ -22,32 +22,23 @@
 // without --force, or ca.pem missing or not an llm-firewall CA); 4 other failure,
 // including a cancelled macOS prompt.
 
-#include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <vector>
 
 #include <unistd.h>
 
-#include <openssl/pem.h>
-#include <openssl/x509.h>
-
 #include "llmfw/config.hpp"
-#include "llmfw/fs_util.hpp"
-#include "llmfw/openssl_ptr.hpp"
 #include "llmfw/pac.hpp"
 #include "llmfw/random_id.hpp"
-#include "llmfw/setup_ca.hpp"
+#include "llmfw/setup_certs.hpp"
 #include "llmfw/setup_keychain.hpp"
-#include "llmfw/setup_leaf.hpp"
 #include "llmfw/setup_paths.hpp"
 #include "llmfw/setup_profile.hpp"
-#include "llmfw/trust_verifier.hpp"
 
 namespace {
 
@@ -149,31 +140,15 @@ int certs(int argc, char** argv) {
     }
   }
 
-  llmfw::createPrivateDirectories(dir);
-  setup::CaSpec ca_spec;
-  ca_spec.common_name =
-      setup::caCommonName(hostName(), std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()));
-  setup::EphemeralCa ca = setup::generateConstrainedCa(ca_spec);
-  const setup::IssuedLeaf leaf = setup::issueLeaf(ca, setup::LeafSpec{});
-  setup::destroyCaKey(ca);
-
-  setup::writeLeaf(leaf, leaf_path, key_path);
-  llmfw::writeFileAtomically(ca_path, setup::caCertificatePem(ca), 0644);
-
-  std::printf("Created %s\n", ca_spec.common_name.c_str());
+  const setup::CreatedCa ca = setup::createCertificates({ca_path, leaf_path, key_path}, hostName());
+  std::printf("Created %s\n", ca.common_name.c_str());
   std::printf("  CA certificate: %s\n", ca_path.c_str());
-  std::printf("  SHA-256 fingerprint: %s\n", setup::sha256Fingerprint(*ca.cert).c_str());
+  std::printf("  SHA-256 fingerprint: %s\n", ca.sha256_fingerprint.c_str());
   std::printf("  Leaf certificate: %s\n", leaf_path.c_str());
   std::printf("  Leaf key: %s\n", key_path.c_str());
   std::puts("The CA key was destroyed: nothing can issue new certificates from this CA.");
   std::puts("Nothing in your Keychain changed, so no client trusts this CA yet.");
   return kExitOk;
-}
-
-/// The certificate in a PEM file, or null if the file cannot be read or holds none.
-llmfw::X509Ptr readPemCertificate(const std::filesystem::path& path) {
-  const llmfw::BioPtr bio(BIO_new_file(path.c_str(), "r"));
-  return llmfw::X509Ptr(bio ? PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr) : nullptr);
 }
 
 int trust(int argc, char** argv) {
@@ -196,40 +171,18 @@ int trust(int argc, char** argv) {
     error(std::string("configuration: ") + e.what());
     return kExitPreflight;
   }
-  const fs::path ca_path = config.certs.dir / config.certs.ca_cert_file;
-  const fs::path leaf_path = config.certs.dir / config.certs.leaf_cert_file;
-  const llmfw::X509Ptr ca = readPemCertificate(ca_path);
-  const llmfw::X509Ptr leaf = readPemCertificate(leaf_path);
-  if (!ca || !leaf) {
-    error("cannot read " + (ca ? leaf_path : ca_path).string() + "; run llmfw-setup certs first");
-    return kExitPreflight;
-  }
-  try {
-    setup::checkTrustableCa(*ca);
-  } catch (const std::invalid_argument& e) {
-    error(ca_path.string() + " will not be trusted: " + e.what());
-    return kExitPreflight;
-  }
-
-  const std::string fingerprint = setup::sha256Fingerprint(*ca);
+  const setup::CertFiles files = setup::CertFiles::from(config.certs);
   setup::KeychainTrust keychain;
-  std::puts("macOS will ask you to confirm the trust change.");
-  keychain.trustCa(ca_path);
-  std::printf("Trusted %s for SSL in your login keychain.\n", ca_path.c_str());
-  std::printf("  SHA-256 fingerprint: %s\n", fingerprint.c_str());
-
-  // The macOS trust evaluation the proxy uses for origins, given the leaf and the
-  // CA as a TLS client would see them: it succeeds only if the CA's trust is in effect.
-  // macOS does not look up the issuer in the keychain, so the CA must be in the chain.
-  STACK_OF(X509)* chain = sk_X509_new_null();
-  sk_X509_push(chain, leaf.get());
-  sk_X509_push(chain, ca.get());
-  const llmfw::VerifyResult verdict = llmfw::SystemTrustVerifier().verify(chain, "claude.ai");
-  sk_X509_free(chain);
-  if (!verdict.ok) {
-    error("macOS still does not trust " + leaf_path.string() + " for claude.ai: " + verdict.reason);
-    return kExitFailure;
+  std::string fingerprint;
+  try {
+    std::puts("macOS will ask you to confirm the trust change.");
+    fingerprint = setup::trustCertificates(keychain, files);
+  } catch (const setup::CertificateError& e) {
+    error(e.what());
+    return kExitPreflight;
   }
+  std::printf("Trusted %s for SSL in your login keychain.\n", files.ca.c_str());
+  std::printf("  SHA-256 fingerprint: %s\n", fingerprint.c_str());
   std::puts("macOS now trusts the leaf certificate for claude.ai.");
 
   for (const setup::InstalledCa& other : keychain.findInstalled()) {

@@ -106,6 +106,7 @@ target_compile_definitions(llmfw-proxy PRIVATE LLMFW_VERSION="${PROJECT_VERSION}
 # Setup library
 add_library(llmfw_setup_core STATIC
   src/setup_ca.cpp
+  src/setup_certs.cpp
   src/setup_install.cpp
   src/setup_keychain.cpp
   src/setup_leaf.cpp
@@ -146,6 +147,7 @@ if (LLMFW_BUILD_TESTS)
     tests/test_random_id.cpp
     tests/test_pac.cpp
     tests/test_setup_ca.cpp
+    tests/test_setup_certs.cpp
     tests/test_setup_install.cpp
     tests/test_setup_keychain.cpp
     tests/test_setup_leaf.cpp
