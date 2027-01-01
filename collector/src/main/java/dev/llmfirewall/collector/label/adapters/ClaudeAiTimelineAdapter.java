@@ -18,16 +18,23 @@ import java.util.TreeSet;
 
 /**
  * The claude.ai app's conversation stream, {@code ConversationService/StreamTimeline}
- * (mapping v2, from the 2026-12-11 and 2026-12-28 live runs). Its reply is a Connect
- * stream of protobuf frames, decoded without a schema, so fields are numbered:
+ * (mapping v3, from the 2026-12-11, 2026-12-28 and 2027-01-01 live runs). Its reply is a
+ * Connect stream of protobuf frames, decoded without a schema, so fields are numbered:
  * <pre>
  *  $[].f1.f1.f4        message entries: f1 message id, f5 model (assistant only)
  *  $[].f1.f1.f5        content blocks:  f1 block id, f2 message id, f10.f1 kind
- *                        (1 thinking, 2 text), f24 generation state (assistant only)
+ *                        (1 thinking, 2 text, absent for a server tool such as web
+ *                        search, which has its name in f40), f24 generation state
+ *                        (assistant only)
  *       .f9              text of a text block                         the message's role
+ *       .f11             a text block's citations: titles, URLs       SERVER_TOOL_RESULT
  *       .f12[].f1        summaries of a thinking block                the message's role
- *  $[].f1.f2           a streamed chunk: f1 block id, f2 text         UNKNOWN (copied above)
+ *       .f13             a tool's results: titles, site names, URLs   SERVER_TOOL_RESULT
+ *       .f16             a tool's input: a search query or URL        MODEL_OUTPUT
+ *  $[].f1.f2           a streamed chunk: f1 block id, f2 text,        UNKNOWN (copied above)
+ *                        f4 a citation
  * </pre>
+ * Search results carry no page text, so titles are the only text a result page chooses.
  * No field names the role, so a message is the assistant's if this reply shows any sign
  * of generation for it: a model on its entry, a thinking block, a text block with a
  * generation state, or a streamed chunk of one of its blocks. Each sign was present for
@@ -36,20 +43,23 @@ import java.util.TreeSet;
  * grow, so only each block's last copy in the reply is labeled; earlier copies and the
  * streamed chunks hold the same text and stay UNKNOWN, which no inbound detector reads,
  * so the text is scanned once and whole. A block without a message id is UNKNOWN,
- * reported as {@code resp:$[].f1.f1.f5(unlinked)}, and a block of another kind is
- * UNKNOWN, reported as {@code resp:$[].f1.f1.f5(kind <n>)}. Every other string is
- * UNKNOWN and not reported: the schema survey records these frames' shape. The request,
- * which only subscribes to the conversation, is UNKNOWN in full. Stateless and thread-safe.
+ * reported as {@code resp:$[].f1.f1.f5(unlinked)}, and a block of another kind, or
+ * without a kind or tool name, is UNKNOWN, reported as
+ * {@code resp:$[].f1.f1.f5(kind <n>)}. Every other string is UNKNOWN and not reported:
+ * the schema survey records these frames' shape. The request, which only subscribes to
+ * the conversation, is UNKNOWN in full. Stateless and thread-safe.
  */
 public final class ClaudeAiTimelineAdapter {
 
     public static final String ID = "claude-ai.timeline";
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
 
     static final String UNLINKED = "resp:$[].f1.f1.f5(unlinked)";
 
     private static final int KIND_THINKING = 1;
     private static final int KIND_TEXT = 2;
+    /** The kind of a server tool's block, which has no kind field. */
+    private static final int KIND_TOOL = 0;
 
     private final FallbackAdapter fallback = new FallbackAdapter();
 
@@ -87,7 +97,8 @@ public final class ClaudeAiTimelineAdapter {
             for (Entry block : entries(frames.get(i).path("f1").path("f1").path("f5"), blocksPath)) {
                 final JsonNode node = block.node();
                 final int kind = node.path("f10").path("f1").asInt(0);
-                if (kind != KIND_TEXT && kind != KIND_THINKING) {
+                final boolean tool = kind == KIND_TOOL && node.path("f40").isTextual();
+                if (kind != KIND_TEXT && kind != KIND_THINKING && !tool) {
                     unknown.add("resp:$[].f1.f1.f5(kind " + kind + ")");
                     continue;
                 }
@@ -98,8 +109,12 @@ public final class ClaudeAiTimelineAdapter {
                 }
                 final Source source = assistant.contains(message) ? Source.MODEL_OUTPUT : Source.USER_TYPED;
                 final Map<String, Source> texts = new HashMap<>();
-                if (kind == KIND_TEXT) {
+                if (tool) {
+                    texts.put(block.path() + ".f16", Source.MODEL_OUTPUT);
+                    labelAll(node.path("f13"), block.path() + ".f13", Source.SERVER_TOOL_RESULT, texts);
+                } else if (kind == KIND_TEXT) {
                     texts.put(block.path() + ".f9", source);
+                    labelAll(node.path("f11"), block.path() + ".f11", Source.SERVER_TOOL_RESULT, texts);
                 } else {
                     for (Entry summary : entries(node.path("f12"), block.path() + ".f12")) {
                         texts.put(summary.path() + ".f1", source);
@@ -111,6 +126,13 @@ public final class ClaudeAiTimelineAdapter {
         final Map<String, Source> labels = new HashMap<>();
         lastCopy.values().forEach(labels::putAll);
         return labels;
+    }
+
+    /** Labels every string under {@code node}, whose location is {@code path}. */
+    private static void labelAll(JsonNode node, String path, Source source, Map<String, Source> texts) {
+        final List<Segment> strings = new ArrayList<>();
+        FallbackAdapter.json(node, path, Direction.INBOUND, strings);
+        strings.forEach(s -> texts.put(s.location(), source));
     }
 
     /** The ids of messages this reply shows being generated. */

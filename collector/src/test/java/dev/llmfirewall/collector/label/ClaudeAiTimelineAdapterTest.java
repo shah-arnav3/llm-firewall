@@ -70,12 +70,34 @@ class ClaudeAiTimelineAdapterTest {
     }
 
     @Test
+    void labelsAServerToolsInputAndResultsAndTheCitations() throws ParseException {
+        final LabelResult result = adapter.labelResponse(frames("["
+            + "{'f1':{'f1':{'f5':{'f1':'s','f2':'m','f40':'WebSearch','f16':'rust rel'}}}},"
+            + "{'f1':{'f1':{'f5':[{'f1':'s','f2':'m','f40':'WebSearch','f15':'Web search','f16':'rust release',"
+            + "'f13':{'f4':{'f1':[{'f1':'Rust 2.0','f3':'https://r.example/a'},{'f1':'Notes'}],'f2':2}}},"
+            + "{'f1':'t','f2':'m','f10':{'f1':2},'f9':'Rust 2.0 is out.','f24':1,"
+            + "'f11':{'f2':'Rust 2.0','f6':{'f3':'https://r.example/a'}}}]}}}]"));
+        assertEquals(List.of(
+            seg(Source.MODEL_OUTPUT, "rust release", "resp:$[1].f1.f1.f5[0].f16"),
+            seg(Source.SERVER_TOOL_RESULT, "Rust 2.0", "resp:$[1].f1.f1.f5[0].f13.f4.f1[0].f1"),
+            seg(Source.SERVER_TOOL_RESULT, "https://r.example/a", "resp:$[1].f1.f1.f5[0].f13.f4.f1[0].f3"),
+            seg(Source.SERVER_TOOL_RESULT, "Notes", "resp:$[1].f1.f1.f5[0].f13.f4.f1[1].f1"),
+            seg(Source.MODEL_OUTPUT, "Rust 2.0 is out.", "resp:$[1].f1.f1.f5[1].f9"),
+            seg(Source.SERVER_TOOL_RESULT, "Rust 2.0", "resp:$[1].f1.f1.f5[1].f11.f2"),
+            seg(Source.SERVER_TOOL_RESULT, "https://r.example/a", "resp:$[1].f1.f1.f5[1].f11.f6.f3")),
+            result.segments().stream().filter(s -> s.source() != Source.UNKNOWN).toList(),
+            "the earlier copy of the tool block, its name and its label stay UNKNOWN");
+        assertEquals(Set.of(), result.unknownFieldPaths());
+    }
+
+    @Test
     void blocksWithoutAMessageOrOfAnotherKindAreUnknownAndReported() throws ParseException {
-        final LabelResult result = adapter.labelResponse(frames(
-            "[{'f1':{'f1':{'f5':[{'f1':'b','f10':{'f1':2},'f9':'orphan'},{'f1':'c','f2':'m','f10':{'f1':7},'f9':'new'}]}}}]"));
-        assertEquals(List.of(Source.UNKNOWN, Source.UNKNOWN), result.segments().stream()
-            .filter(s -> s.location().endsWith(".f9")).map(Segment::source).toList());
-        assertEquals(Set.of("resp:$[].f1.f1.f5(unlinked)", "resp:$[].f1.f1.f5(kind 7)"), result.unknownFieldPaths());
+        final LabelResult result = adapter.labelResponse(frames("[{'f1':{'f1':{'f5':[{'f1':'b','f10':{'f1':2},'f9':'orphan'},"
+            + "{'f1':'c','f2':'m','f10':{'f1':7},'f9':'new'},{'f1':'d','f2':'m','f16':'no tool name'}]}}}]"));
+        assertEquals(List.of(Source.UNKNOWN, Source.UNKNOWN, Source.UNKNOWN), result.segments().stream()
+            .filter(s -> s.location().endsWith(".f9") || s.location().endsWith(".f16")).map(Segment::source).toList());
+        assertEquals(Set.of("resp:$[].f1.f1.f5(unlinked)", "resp:$[].f1.f1.f5(kind 7)", "resp:$[].f1.f1.f5(kind 0)"),
+                     result.unknownFieldPaths());
     }
 
     @Test

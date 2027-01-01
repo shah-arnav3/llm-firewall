@@ -192,14 +192,17 @@ Step by step:
 8. **Label.** Per-endpoint adapters tag the typed message as `USER_TYPED`, the
    uploaded file's text as `ATTACHMENT`, and the reply's text as `MODEL_OUTPUT`. No
    field in the stream names who wrote a message, so the reply is recognized by signs
-   of generation, such as a streamed chunk or a model name. Every other string is still
+   of generation, such as a streamed chunk or a model name. If Claude searched the web,
+   the results' titles and the reply's citations are `SERVER_TOOL_RESULT`, and the
+   search query is `MODEL_OUTPUT`. Every other string is still
    scanned, as `UNKNOWN`, and anything the adapters did not expect is counted as
    schema drift.
 9. **Classify.** The upload produces `FILE_UPLOADED` (file type and size, never the
    name), the send `MESSAGE_SENT`, and the stream `REPLY_RECEIVED`, each with sizes and
    client path `UI`.
 10. **Detect.** PII detectors run on the outbound segments. Injection detectors run
-    on the attachment segments. The exfil detector runs on the reply text.
+    on the attachment and search-result segments. The exfil detector runs on the reply
+    text.
 11. **Mask.** Each hit becomes a finding that holds only a masked preview, or a
     PII-masked excerpt plus a hash.
 12. **Store.** The events and findings are written to SQLite in one transaction.

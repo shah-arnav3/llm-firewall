@@ -93,7 +93,7 @@ class LabelerTest {
         final LabeledExchange labeled = labeler.label(router.route("claude.ai", "POST", path), ParsedBody.EMPTY,
             json("resp", "[{\"f1\":{\"f1\":{\"f4\":{\"f1\":\"m\",\"f5\":\"model\"},"
                          + "\"f5\":{\"f1\":\"b\",\"f2\":\"m\",\"f10\":{\"f1\":2},\"f9\":\"reply\"}}}}]"));
-        assertEquals("claude-ai.timeline@2", labeled.adapterId());
+        assertEquals("claude-ai.timeline@3", labeled.adapterId());
         assertEquals("claude-ai.send@1", labeler.label(router.route("claude.ai", "POST", path.replace("StreamTimeline", "PerformAction")),
                                                        ParsedBody.EMPTY, ParsedBody.EMPTY).adapterId());
         assertEquals(List.of(Source.MODEL_OUTPUT), labeled.result().segments().stream()
