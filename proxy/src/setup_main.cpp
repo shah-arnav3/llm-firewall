@@ -22,6 +22,12 @@
 //       collector, the profile file, and the two LaunchAgents. Every change goes into
 //       the install manifest; if a step fails, the changes so far are undone. Installing
 //       the profile stays the user's step in System Settings.
+//   llmfw-setup uninstall [--purge]
+//       Reverses the install manifest: stops and removes the LaunchAgents, untrusts and
+//       deletes the CA (macOS asks to confirm), and deletes the files and directories
+//       install created, keeping directories that hold anything else. --purge also
+//       deletes the database, logs, models and config. Removing the profile stays the
+//       user's step in System Settings.
 //   llmfw-setup --help | --version
 //
 // Exit codes: 0 ok; 1 usage; 2 preflight failed (bad config, certificates exist
@@ -62,6 +68,7 @@ constexpr std::string_view kUsage =
     "       llmfw-setup trust [--config <path>]\n"
     "       llmfw-setup untrust\n"
     "       llmfw-setup install [--repo <dir>]\n"
+    "       llmfw-setup uninstall [--purge]\n"
     "       llmfw-setup --help | --version\n";
 
 int usage() {
@@ -329,6 +336,39 @@ int install(int argc, char** argv) {
   return kExitOk;
 }
 
+int uninstall(int argc, char** argv) {
+  namespace setup = llmfw::setup;
+  bool purge = false;
+  for (int i = 2; i < argc; ++i) {
+    if (std::string_view(argv[i]) == "--purge") {
+      purge = true;
+    } else {
+      return usage();
+    }
+  }
+  const setup::InstallPaths paths = setup::InstallPaths::forCurrentUser();
+  const std::optional<setup::InstallManifest> manifest = setup::readManifest(paths.manifest);
+  if (!manifest) {
+    std::printf("Nothing to uninstall: %s does not exist.\n", paths.manifest.c_str());
+  } else {
+    setup::KeychainTrust keychain;
+    if (!manifest->ca_sha256_fingerprint.empty()) {
+      std::puts("macOS will ask you to confirm removing the CA from your keychain.");
+    }
+    setup::undo(*manifest, paths.manifest, setup::LaunchAgents(), keychain);
+    std::puts("Stopped and removed the LaunchAgents, removed the CA, and deleted what install created.");
+  }
+  if (purge) {
+    setup::purgeData(paths);
+    std::puts("Deleted the database, logs, models and config.");
+  }
+  std::printf("If Claude's proxy profile (%s) is installed, remove it in System Settings > General >\n",
+              std::string(setup::kProfileIdentifier).c_str());
+  std::puts("Device Management, then quit Claude (Cmd-Q) and start it again. Until then, Claude Code");
+  std::puts("sessions fail: they use the proxy, which is no longer running.");
+  return kExitOk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -359,6 +399,9 @@ int main(int argc, char** argv) {
     }
     if (command == "install") {
       return install(argc, argv);
+    }
+    if (command == "uninstall") {
+      return uninstall(argc, argv);
     }
     return usage();
   } catch (const std::exception& e) {

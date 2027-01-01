@@ -368,4 +368,16 @@ InstallReport install(const InstallPaths& paths, const InstallSources& sources, 
   }
 }
 
+void purgeData(const InstallPaths& paths) {
+  namespace fs = std::filesystem;
+  for (const std::string suffix : {"", "-wal", "-shm"}) {
+    fs::remove(paths.database.string() + suffix);
+  }
+  fs::remove_all(paths.logs_dir);
+  fs::remove_all(paths.models_dir);
+  fs::remove(paths.config_file);
+  std::error_code kept;  // Holds something else, such as a profile file the user wrote.
+  fs::remove(paths.app_support, kept);
+}
+
 }  // namespace llmfw::setup

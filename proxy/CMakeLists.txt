@@ -194,10 +194,16 @@ if (LLMFW_BUILD_TESTS)
   # its preflight, before any change, are tested here.
   add_test(NAME llmfw-setup.install-bad-argument COMMAND llmfw-setup install --all)
   add_test(NAME llmfw-setup.install-missing-build COMMAND llmfw-setup install --repo /nonexistent)
+  add_test(NAME llmfw-setup.uninstall-bad-argument COMMAND llmfw-setup uninstall --everything)
   set_tests_properties(llmfw-setup.bad-command llmfw-setup.missing-config
                        llmfw-setup.trust-missing-config llmfw-setup.untrust-bad-argument
                        llmfw-setup.install-bad-argument llmfw-setup.install-missing-build
+                       llmfw-setup.uninstall-bad-argument
     PROPERTIES WILL_FAIL TRUE ENVIRONMENT "HOME=${LLMFW_FAKE_HOME}")
+  # Without a manifest there is nothing to undo, so this never reaches the Keychain or launchd.
+  add_test(NAME llmfw-setup.uninstall-nothing-installed COMMAND llmfw-setup uninstall)
+  set_tests_properties(llmfw-setup.uninstall-nothing-installed PROPERTIES
+    ENVIRONMENT "HOME=${LLMFW_FAKE_HOME}" PASS_REGULAR_EXPRESSION "Nothing to uninstall")
   set(LLMFW_FAKE_PROFILE ${CMAKE_CURRENT_BINARY_DIR}/test-profile.mobileconfig)
   add_test(NAME llmfw-setup.profile
     COMMAND llmfw-setup profile --config ${LLMFW_REPO_CONFIG} --output ${LLMFW_FAKE_PROFILE})

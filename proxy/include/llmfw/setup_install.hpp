@@ -201,4 +201,11 @@ struct InstallReport {
 InstallReport install(const InstallPaths& paths, const InstallSources& sources, InstallTools& tools,
                       KeychainTrust& keychain);
 
+/// For `uninstall --purge`, after undo: deletes what llm-firewall made while running,
+/// which no manifest lists: the database with its -wal and -shm files, the logs and
+/// models directories, and the config; then the application-support directory if that
+/// left it empty. Missing paths are skipped.
+/// @throws std::system_error on an I/O error.
+void purgeData(const InstallPaths& paths);
+
 }  // namespace llmfw::setup

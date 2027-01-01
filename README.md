@@ -387,16 +387,22 @@ Claude's it changes is `egressProxyPacUrl`, through the profile you approve. Mod
 
 ## Uninstall
 
-`llmfw-setup uninstall` reverses exactly what the manifest lists:
+`~/Library/Application Support/llm-firewall/bin/llmfw-setup uninstall` reverses
+exactly what the manifest lists, and nothing else:
 
-1. It unloads and deletes both LaunchAgents.
-2. It removes the Claude profile (`dev.llmfirewall.claude-egress-proxy`), or tells you
-   to remove it in System Settings > General > Device Management.
-3. It **removes the CA's trust setting and the certificate from the Keychain**.
-4. It deletes the certificates, the PAC, the socket directory and the manifest.
+1. It stops and removes both LaunchAgents.
+2. It **removes the CA's trust setting and the certificate from the Keychain** (macOS
+   asks you to confirm).
+3. It deletes the files and directories install created: the certificates, the copied
+   binaries and collector, the profile file, the config if install wrote it, and the
+   manifest. A directory that still holds something else, such as the database or the
+   logs, is kept.
 
-`--purge` also deletes the database, logs, models and config. After uninstall,
-restart Claude. Claude.app itself was never modified.
+`--purge` also deletes the database, logs, models and config. Uninstall cannot remove
+the Claude profile (`dev.llmfirewall.claude-egress-proxy`): remove it in System
+Settings > General > Device Management, then restart Claude. Until you do, Claude Code
+sessions fail, because they use the proxy, which is no longer running. Claude.app
+itself was never modified.
 
 ## Known limits
 

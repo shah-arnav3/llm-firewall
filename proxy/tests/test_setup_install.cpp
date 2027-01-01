@@ -466,6 +466,25 @@ TEST_F(InstallFixture, KeepsAnExistingConfigAndProfile) {
   EXPECT_EQ(readText(paths_.profile_file), "my profile");
 }
 
+TEST_F(InstallFixture, PurgeDeletesTheDataAfterUndo) {
+  const FakeLaunchctl fake(0, 0);
+  const llmfw::setup::LaunchAgents agents(fake.tool(), 501);
+  llmfw::setup::InstallTools tools{agents, fakeCertificates, "/jdk"};
+  auto kc = keychain();
+  (void)llmfw::setup::install(paths_, sources_, tools, kc);
+  writeText(paths_.database, "db");  // What the collector writes while running.
+  writeText(paths_.database.string() + "-wal", "wal");
+  writeText(paths_.logs_dir / "proxy.log", "log");
+  writeText(paths_.models_dir / "model.onnx", "model");
+
+  llmfw::setup::undo(*llmfw::setup::readManifest(paths_.manifest), paths_.manifest, agents, kc);
+  EXPECT_TRUE(fs::exists(paths_.database)) << "a plain uninstall keeps the data";
+  llmfw::setup::purgeData(paths_);
+  EXPECT_FALSE(fs::exists(paths_.app_support));
+  EXPECT_FALSE(fs::exists(paths_.logs_dir));
+  EXPECT_NO_THROW(llmfw::setup::purgeData(paths_)) << "and can be repeated";
+}
+
 TEST_F(InstallFixture, PreflightRefusesMissingSourcesAndForeignFiles) {
   auto missing = sources_;
   missing.collector_dist = root_ / "nope";
