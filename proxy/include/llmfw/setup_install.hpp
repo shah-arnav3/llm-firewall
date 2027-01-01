@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "llmfw/config.hpp"
 #include "llmfw/setup_keychain.hpp"
 
 namespace llmfw::setup {
@@ -118,6 +119,35 @@ class Installation {
 ///         far stays undone and the manifest is kept.
 void undo(const InstallManifest& manifest, const std::filesystem::path& manifest_path, const LaunchAgents& agents,
           KeychainTrust& keychain);
+
+/// The example config with the proxy switched to capture (`mode: full`) and decrypt
+/// (`decrypt: true`), which is what an install sets up the certificates and collector for.
+/// @throws std::invalid_argument if the template lacks the exact lines
+///         `  mode: metadata_only` or `  decrypt: false`.
+[[nodiscard]] std::string installedConfig(std::string example_config);
+
+/// Whether install can adopt the certificates already in `certs.dir` instead of making
+/// new ones: all three files exist, the CA's fingerprint is trusted in `installed`, the
+/// leaf loads as the proxy would load it (modes, key match, validity), and the CA issued it.
+[[nodiscard]] bool canAdoptCertificates(const CertConfig& certs, const std::vector<InstalledCa>& installed);
+
+enum class CaSource { kAdopted, kCreated };
+
+/// Adopts the existing certificates if canAdoptCertificates allows, else creates new ones
+/// named for `host_name` and trusts the CA (macOS asks the user to confirm). Either way
+/// the three files and the CA fingerprint are recorded, the fingerprint before trusting,
+/// so undo can remove a CA whose trust check failed.
+/// @throws as createCertificates and trustCertificates do.
+CaSource installCertificates(Installation& installation, KeychainTrust& keychain, const CertConfig& certs,
+                             std::string_view host_name);
+
+/// Renders the plist template at `template_file`, writes it to `plist` (0644), then
+/// bootstraps it, recording the file and then the agent.
+/// @throws std::runtime_error if the template cannot be read; otherwise as
+///         renderTemplate, Installation::writeFile and LaunchAgents::bootstrap do.
+void installAgent(Installation& installation, const LaunchAgents& agents, const std::filesystem::path& template_file,
+                  const std::filesystem::path& plist, const std::string& label,
+                  const std::vector<std::pair<std::string, std::string>>& vars);
 
 /// Java 21's home directory, as `java_home -v 21` reports it.
 /// @throws std::runtime_error if no Java 21 is installed.

@@ -1,14 +1,24 @@
 #include "llmfw/setup_install.hpp"
 
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#include <openssl/x509v3.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <regex>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
+#include <fstream>
+#include <sstream>
+
+#include "llmfw/cert_store.hpp"
 #include "llmfw/fs_util.hpp"
+#include "llmfw/setup_ca.hpp"
+#include "llmfw/setup_certs.hpp"
 #include "llmfw/setup_process.hpp"
 
 namespace llmfw::setup {
@@ -205,6 +215,69 @@ void undo(const InstallManifest& manifest, const std::filesystem::path& manifest
     fs::remove(*it, kept);
   }
   fs::remove(manifest_path);
+}
+
+std::string installedConfig(std::string example_config) {
+  for (const auto& [from, to] : {std::pair<std::string, std::string>{"\n  mode: metadata_only\n", "\n  mode: full\n"},
+                                 {"\n  decrypt: false\n", "\n  decrypt: true\n"}}) {
+    const std::size_t at = example_config.find(from);
+    if (at == std::string::npos) {
+      throw std::invalid_argument("the example config has no line \"" + from.substr(1, from.size() - 2) + "\"");
+    }
+    example_config.replace(at, from.size(), to);
+  }
+  return example_config;
+}
+
+bool canAdoptCertificates(const CertConfig& certs, const std::vector<InstalledCa>& installed) {
+  const CertFiles files = CertFiles::from(certs);
+  const X509Ptr ca = readPemCertificate(files.ca);
+  if (!ca) {
+    return false;
+  }
+  const std::string fingerprint = sha256Fingerprint(*ca);
+  const bool trusted = std::any_of(installed.begin(), installed.end(), [&fingerprint](const InstalledCa& c) {
+    return c.trusted && c.sha256_fingerprint == fingerprint;
+  });
+  if (!trusted) {
+    return false;
+  }
+  try {
+    const LeafCertStore leaf = LeafCertStore::load(certs);
+    return X509_check_issued(ca.get(), &leaf.certificate()) == X509_V_OK;
+  } catch (const CertStoreError&) {
+    return false;
+  }
+}
+
+CaSource installCertificates(Installation& installation, KeychainTrust& keychain, const CertConfig& certs,
+                             std::string_view host_name) {
+  const CertFiles files = CertFiles::from(certs);
+  const bool adopt = canAdoptCertificates(certs, keychain.findInstalled());
+  for (const auto& path : {files.ca, files.leaf, files.key}) {
+    installation.adoptFile(path);
+  }
+  if (adopt) {
+    installation.recordCa(sha256Fingerprint(*readPemCertificate(files.ca)));
+    return CaSource::kAdopted;
+  }
+  installation.recordCa(createCertificates(files, host_name).sha256_fingerprint);
+  (void)trustCertificates(keychain, files);
+  return CaSource::kCreated;
+}
+
+void installAgent(Installation& installation, const LaunchAgents& agents, const std::filesystem::path& template_file,
+                  const std::filesystem::path& plist, const std::string& label,
+                  const std::vector<std::pair<std::string, std::string>>& vars) {
+  std::ifstream in(template_file);
+  if (!in) {
+    throw std::runtime_error("cannot read " + template_file.string());
+  }
+  std::ostringstream text;
+  text << in.rdbuf();
+  installation.writeFile(plist, renderTemplate(text.str(), vars), 0644);
+  agents.bootstrap(plist);
+  installation.recordAgent(label);
 }
 
 std::filesystem::path findJava21(const std::filesystem::path& java_home_tool) {

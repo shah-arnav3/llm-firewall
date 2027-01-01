@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "llmfw/setup_ca.hpp"
+#include "llmfw/setup_certs.hpp"
 #include "llmfw/setup_install.hpp"
 #include "llmfw/setup_process.hpp"
 
@@ -235,6 +237,72 @@ TEST(Installation, UndoReversesTheManifestAndKeepsFilesInstallDidNotCreate) {
   EXPECT_NO_THROW(llmfw::setup::undo(installation.manifest(), manifest, llmfw::setup::LaunchAgents(unloaded.tool(), 501),
                                      keychain))
       << "undo can be repeated";
+}
+
+TEST(InstallSteps, TheInstalledConfigCapturesAndDecrypts) {
+  const std::string example = readText(fs::path(LLMFW_REPO_DIR) / "config" / "llm-firewall.yaml");
+  const std::string installed = llmfw::setup::installedConfig(example);
+  EXPECT_NE(installed.find("\n  mode: full\n"), std::string::npos);
+  EXPECT_NE(installed.find("\n  decrypt: true\n"), std::string::npos);
+  EXPECT_EQ(installed.find("metadata_only\n"), std::string::npos);
+  EXPECT_THROW((void)llmfw::setup::installedConfig("proxy:\n  mode: full\n"), std::invalid_argument);
+}
+
+TEST(InstallSteps, AdoptsOnlyTrustedCertificatesWhoseLeafTheCaIssued) {
+  TempDir tmp;
+  llmfw::CertConfig certs;
+  certs.dir = tmp.path() / "certs";
+  const auto files = llmfw::setup::CertFiles::from(certs);
+  const std::string fingerprint = llmfw::setup::createCertificates(files, "host-a").sha256_fingerprint;
+  const std::vector<llmfw::setup::InstalledCa> trusted = {{fingerprint, "llm-firewall local CA (host-a)", true}};
+
+  EXPECT_TRUE(llmfw::setup::canAdoptCertificates(certs, trusted));
+  EXPECT_FALSE(llmfw::setup::canAdoptCertificates(certs, {{fingerprint, "cn", false}})) << "present but not trusted";
+  EXPECT_FALSE(llmfw::setup::canAdoptCertificates(certs, {})) << "not in the keychain";
+
+  llmfw::CertConfig other;
+  other.dir = tmp.path() / "other";
+  (void)llmfw::setup::createCertificates(llmfw::setup::CertFiles::from(other), "host-b");
+  fs::copy_file(other.dir / "leaf.pem", files.leaf, fs::copy_options::overwrite_existing);
+  fs::copy_file(other.dir / "leaf.key", files.key, fs::copy_options::overwrite_existing);
+  EXPECT_FALSE(llmfw::setup::canAdoptCertificates(certs, trusted)) << "a leaf another CA issued";
+
+  fs::remove(files.key);
+  EXPECT_FALSE(llmfw::setup::canAdoptCertificates(certs, trusted)) << "a missing key";
+}
+
+TEST(InstallSteps, NewCertificatesAreRecordedBeforeTheyAreTrusted) {
+  TempDir tmp;
+  llmfw::CertConfig certs;
+  certs.dir = tmp.path() / "certs";
+  llmfw::setup::Installation installation(tmp.path() / "m.json");
+  // The fake tool succeeds without adding the CA anywhere, so the trust check fails.
+  writeText(tmp.path() / "security", "#!/bin/sh\nexit 0\n");
+  fs::permissions(tmp.path() / "security", fs::perms::owner_all);
+  llmfw::setup::KeychainTrust keychain(tmp.path() / "security", tmp.path() / "k.keychain-db");
+
+  EXPECT_THROW((void)llmfw::setup::installCertificates(installation, keychain, certs, "host-c"), std::runtime_error);
+  const auto files = llmfw::setup::CertFiles::from(certs);
+  EXPECT_EQ(installation.manifest().created_files, (std::vector<fs::path>{files.ca, files.leaf, files.key}));
+  EXPECT_EQ(installation.manifest().ca_sha256_fingerprint,
+            llmfw::setup::sha256Fingerprint(*llmfw::setup::readPemCertificate(files.ca)))
+      << "so undo can untrust a CA whose trust check failed";
+}
+
+TEST(InstallSteps, InstallsAnAgentFromItsTemplate) {
+  TempDir tmp;
+  writeText(tmp.path() / "agent.plist.in", "<string>@CONFIG@</string>\n");
+  const FakeLaunchctl fake(0, 0);
+  llmfw::setup::Installation installation(tmp.path() / "m.json");
+  llmfw::setup::installAgent(installation, llmfw::setup::LaunchAgents(fake.tool(), 501), tmp.path() / "agent.plist.in",
+                             tmp.path() / "agent.plist", "dev.llmfirewall.proxy", {{"CONFIG", "/c.yaml"}});
+  EXPECT_EQ(readText(tmp.path() / "agent.plist"), "<string>/c.yaml</string>\n");
+  EXPECT_EQ(fake.calls(), std::vector<std::string>{"bootstrap gui/501 " + (tmp.path() / "agent.plist").string()});
+  EXPECT_EQ(installation.manifest().created_files, std::vector<fs::path>{tmp.path() / "agent.plist"});
+  EXPECT_EQ(installation.manifest().loaded_agents, std::vector<std::string>{"dev.llmfirewall.proxy"});
+  EXPECT_THROW(llmfw::setup::installAgent(installation, llmfw::setup::LaunchAgents(fake.tool(), 501),
+                                          tmp.path() / "missing.in", tmp.path() / "x.plist", "x", {}),
+               std::runtime_error);
 }
 
 TEST(InstallSteps, FindsJava21WithJavaHome) {
