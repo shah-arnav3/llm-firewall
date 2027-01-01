@@ -3,7 +3,6 @@ proxy/build/
 proxy/build-*/
 proxy/cmake-build-*/
 proxy/vcpkg_installed/
-proxy/fuzz/corpus/
 proxy/fuzz/artifacts/
 crash-*
 leak-*

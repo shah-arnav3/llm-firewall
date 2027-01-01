@@ -1,0 +1,3 @@
+GET /proxy.pac HTTP/1.0
+Accept: */*
+

@@ -1,0 +1,4 @@
+CONNECT claude.ai:443 HTTP/1.1
+Host: claude.ai:443
+User-Agent: Claude/1.0 Electron/30
+
