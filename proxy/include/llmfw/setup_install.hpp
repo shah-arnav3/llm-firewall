@@ -5,7 +5,9 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,6 +15,7 @@
 
 #include "llmfw/config.hpp"
 #include "llmfw/setup_keychain.hpp"
+#include "llmfw/setup_paths.hpp"
 
 namespace llmfw::setup {
 
@@ -75,7 +78,8 @@ class LaunchAgents {
 
 /// Makes install's changes and records each one in the manifest, saving it at
 /// `manifest_path` after every change, so an install that stops partway still leaves a
-/// manifest that undo can follow. Single-threaded.
+/// manifest that undo can follow. The first change must create or find the manifest's
+/// directory. Single-threaded.
 class Installation {
  public:
   explicit Installation(std::filesystem::path manifest_path);
@@ -111,9 +115,9 @@ class Installation {
 };
 
 /// Reverses a manifest: boots out its agents, untrusts its CA (macOS asks the user to
-/// confirm), removes its files, then its directories, newest first, keeping any that
-/// still hold files install did not create (such as the database and logs), and finally
-/// the manifest at `manifest_path`. Missing files, agents and CAs are skipped, so undo
+/// confirm), removes its files and the manifest at `manifest_path`, then its
+/// directories, newest first, keeping any that still hold files install did not create
+/// (such as the database and logs). Missing files, agents and CAs are skipped, so undo
 /// can be repeated after a partial failure. Touches nothing the manifest does not name.
 /// @throws std::runtime_error if launchctl or the keychain fails; what was undone so
 ///         far stays undone and the manifest is kept.
@@ -152,5 +156,49 @@ void installAgent(Installation& installation, const LaunchAgents& agents, const 
 /// Java 21's home directory, as `java_home -v 21` reports it.
 /// @throws std::runtime_error if no Java 21 is installed.
 [[nodiscard]] std::filesystem::path findJava21(const std::filesystem::path& java_home_tool = "/usr/libexec/java_home");
+
+/// What install copies from a build of the repository.
+struct InstallSources {
+  std::filesystem::path proxy_binary;     ///< llmfw-proxy
+  std::filesystem::path setup_binary;     ///< llmfw-setup, so uninstall works without the repository
+  std::filesystem::path collector_dist;   ///< The collector's Gradle installDist directory
+  std::filesystem::path config_template;  ///< config/llm-firewall.yaml
+  std::filesystem::path launchd_dir;      ///< The directory of the two plist templates
+};
+
+/// Install would not work or would touch things it did not create. Nothing was changed.
+class InstallPreflightError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+/// Checks, changing nothing, that there is no install manifest yet, that every source
+/// exists, and that none of the files install would copy or write already exists.
+/// @throws InstallPreflightError naming the first problem.
+void checkInstallable(const InstallPaths& paths, const InstallSources& sources);
+
+struct InstallTools {
+  const LaunchAgents& agents;
+  /// Sets up the CA and leaf for `certs` and records them; installCertificates with the
+  /// user's keychain in llmfw-setup, a fake in tests.
+  std::function<CaSource(Installation&, const CertConfig& certs)> certificates;
+  std::filesystem::path java_home;  ///< Java 21, for the collector's agent.
+};
+
+struct InstallReport {
+  CaSource ca = CaSource::kCreated;
+  bool kept_config = false;     ///< An existing config was left as it was.
+  bool wrote_profile = false;   ///< False if a profile file already existed.
+};
+
+/// Installs, recording every change in the manifest: the directories; the config (a
+/// copy of the template that captures and decrypts, unless one exists); the
+/// certificates; the binaries and the collector in the bin directory; the profile file
+/// (unless one exists); then the collector's agent and the proxy's. Installing the
+/// profile stays the user's step in System Settings. Call checkInstallable first.
+/// @throws whatever a step throws, after undoing the changes made so far; if undoing
+///         fails too, a std::runtime_error naming both failures.
+InstallReport install(const InstallPaths& paths, const InstallSources& sources, InstallTools& tools,
+                      KeychainTrust& keychain);
 
 }  // namespace llmfw::setup

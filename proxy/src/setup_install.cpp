@@ -17,6 +17,9 @@
 
 #include "llmfw/cert_store.hpp"
 #include "llmfw/fs_util.hpp"
+#include "llmfw/pac.hpp"
+#include "llmfw/random_id.hpp"
+#include "llmfw/setup_profile.hpp"
 #include "llmfw/setup_ca.hpp"
 #include "llmfw/setup_certs.hpp"
 #include "llmfw/setup_process.hpp"
@@ -50,6 +53,16 @@ std::string jsonArray(const Strings& values) {
     out += (out.size() > 1 ? ",\n    " : "\n    ") + jsonString(std::string(value));
   }
   return out + (out.size() > 1 ? "\n  ]" : "]");
+}
+
+std::string readFile(const std::filesystem::path& path) {
+  std::ifstream in(path);
+  if (!in) {
+    throw std::runtime_error("cannot read " + path.string());
+  }
+  std::ostringstream text;
+  text << in.rdbuf();
+  return text.str();
 }
 
 std::string xmlEscape(const std::string& value) {
@@ -154,7 +167,9 @@ void Installation::createDirectory(const std::filesystem::path& dir) {
     std::filesystem::create_directory(*it);
     std::filesystem::permissions(*it, std::filesystem::perms::owner_all);
     manifest_.created_dirs.push_back(*it);
-    save();
+  }
+  if (!missing.empty()) {
+    save();  // Once the whole chain exists: the manifest's own directory may be in it.
   }
 }
 
@@ -210,11 +225,11 @@ void undo(const InstallManifest& manifest, const std::filesystem::path& manifest
   for (auto it = manifest.created_files.rbegin(); it != manifest.created_files.rend(); ++it) {
     fs::remove(*it);
   }
+  fs::remove(manifest_path);  // Before the directories, since it is in one of them.
   for (auto it = manifest.created_dirs.rbegin(); it != manifest.created_dirs.rend(); ++it) {
     std::error_code kept;  // A directory that still holds other files stays.
     fs::remove(*it, kept);
   }
-  fs::remove(manifest_path);
 }
 
 std::string installedConfig(std::string example_config) {
@@ -269,13 +284,7 @@ CaSource installCertificates(Installation& installation, KeychainTrust& keychain
 void installAgent(Installation& installation, const LaunchAgents& agents, const std::filesystem::path& template_file,
                   const std::filesystem::path& plist, const std::string& label,
                   const std::vector<std::pair<std::string, std::string>>& vars) {
-  std::ifstream in(template_file);
-  if (!in) {
-    throw std::runtime_error("cannot read " + template_file.string());
-  }
-  std::ostringstream text;
-  text << in.rdbuf();
-  installation.writeFile(plist, renderTemplate(text.str(), vars), 0644);
+  installation.writeFile(plist, renderTemplate(readFile(template_file), vars), 0644);
   agents.bootstrap(plist);
   installation.recordAgent(label);
 }
@@ -285,6 +294,77 @@ std::filesystem::path findJava21(const std::filesystem::path& java_home_tool) {
     return runToolOutput(java_home_tool, {"-v", "21"});
   } catch (const std::runtime_error&) {
     throw std::runtime_error("Java 21 is not installed; the collector needs it (brew install openjdk@21)");
+  }
+}
+
+void checkInstallable(const InstallPaths& paths, const InstallSources& sources) {
+  namespace fs = std::filesystem;
+  if (fs::exists(fs::symlink_status(paths.manifest))) {
+    throw InstallPreflightError("already installed (" + paths.manifest.string() + "); run llmfw-setup uninstall first");
+  }
+  for (const fs::path& source : {sources.proxy_binary, sources.setup_binary, sources.collector_dist / "bin/llmfw-collector",
+                                 sources.config_template, sources.launchd_dir / (std::string(kProxyAgentLabel) + ".plist"),
+                                 sources.launchd_dir / (std::string(kCollectorAgentLabel) + ".plist")}) {
+    if (!fs::is_regular_file(source)) {
+      throw InstallPreflightError(source.string() + " is missing; build the proxy and the collector first");
+    }
+  }
+  for (const fs::path& target : {paths.bin_dir / "llmfw-proxy", paths.bin_dir / "llmfw-setup",
+                                 paths.bin_dir / "llmfw-collector", paths.proxy_plist, paths.collector_plist}) {
+    if (fs::exists(fs::symlink_status(target))) {
+      throw InstallPreflightError(target.string() + " already exists and is not from an install; remove it first");
+    }
+  }
+}
+
+InstallReport install(const InstallPaths& paths, const InstallSources& sources, InstallTools& tools,
+                      KeychainTrust& keychain) {
+  namespace fs = std::filesystem;
+  Installation installation(paths.manifest);
+  InstallReport report;
+  try {
+    for (const fs::path& dir : {paths.app_support, paths.certs_dir, paths.run_dir, paths.models_dir, paths.bin_dir,
+                                paths.logs_dir, paths.launch_agents_dir}) {
+      installation.createDirectory(dir);
+    }
+    report.kept_config = fs::exists(paths.config_file);
+    if (!report.kept_config) {
+      installation.writeFile(paths.config_file, installedConfig(readFile(sources.config_template)), 0600);
+    }
+    const ProxyConfig config = loadProxyConfig(paths.config_file);
+    report.ca = tools.certificates(installation, config.certs);
+
+    installation.copy(sources.proxy_binary, paths.bin_dir / "llmfw-proxy");
+    installation.copy(sources.setup_binary, paths.bin_dir / "llmfw-setup");
+    const fs::path collector = paths.bin_dir / "llmfw-collector";
+    installation.copy(sources.collector_dist, collector);
+
+    report.wrote_profile = !fs::exists(paths.profile_file);
+    if (report.wrote_profile) {
+      installation.writeFile(paths.profile_file,
+                             buildEgressProxyProfile(pacUrl(config.listen.address, config.listen.port),
+                                                     ProfileScope::kUser, randomUuid(), randomUuid()),
+                             0644);
+    }
+
+    const std::vector<std::pair<std::string, std::string>> vars = {
+        {"BIN_DIR", paths.bin_dir.string()}, {"CONFIG", paths.config_file.string()},
+        {"LOGS_DIR", paths.logs_dir.string()}, {"JAVA", tools.java_home.string()},
+        {"COLLECTOR_DIST", collector.string()}};
+    // The collector first, so its socket is listening when the proxy starts.
+    installAgent(installation, tools.agents, sources.launchd_dir / (std::string(kCollectorAgentLabel) + ".plist"),
+                 paths.collector_plist, kCollectorAgentLabel, vars);
+    installAgent(installation, tools.agents, sources.launchd_dir / (std::string(kProxyAgentLabel) + ".plist"),
+                 paths.proxy_plist, kProxyAgentLabel, vars);
+    return report;
+  } catch (const std::exception& failure) {
+    try {
+      undo(installation.manifest(), paths.manifest, tools.agents, keychain);
+    } catch (const std::exception& undo_failure) {
+      throw std::runtime_error(std::string(failure.what()) + "; undoing it also failed: " + undo_failure.what() +
+                               "; run llmfw-setup uninstall");
+    }
+    throw;
   }
 }
 

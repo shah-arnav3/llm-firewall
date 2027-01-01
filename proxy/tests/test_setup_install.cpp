@@ -2,6 +2,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -321,4 +322,156 @@ TEST(RunToolOutput, ReadsOutputLargerThanAPipeBufferWithoutBlocking) {
   fs::permissions(tmp.path() / "big", fs::perms::owner_all);
   const std::string out = llmfw::setup::runToolOutput(tmp.path() / "big", {});
   EXPECT_EQ(out, std::string(200000, 'x')) << "and the trailing newline is removed";
+}
+
+namespace {
+
+/// A throwaway HOME (short, for the socket-path limit) with a fake repository build
+/// beside it. HOME is restored afterwards.
+class InstallFixture : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    std::string tmpl = "/tmp/llmfw-i-XXXXXX";
+    root_ = ::mkdtemp(tmpl.data());
+    const char* home = std::getenv("HOME");
+    saved_home_ = home != nullptr ? home : "";
+    fs::create_directories(root_ / "home");
+    ::setenv("HOME", (root_ / "home").c_str(), 1);
+    const fs::path src = root_ / "src";
+    fs::create_directories(src / "collector" / "bin");
+    fs::create_directories(src / "collector" / "lib");
+    for (const fs::path& exe : {src / "llmfw-proxy", src / "llmfw-setup", src / "collector/bin/llmfw-collector"}) {
+      writeText(exe, "#!/bin/sh\n");
+      fs::permissions(exe, fs::perms::owner_all);
+    }
+    writeText(src / "collector/lib/collector.jar", "jar");
+    sources_ = {src / "llmfw-proxy", src / "llmfw-setup", src / "collector",
+                fs::path(LLMFW_REPO_DIR) / "config/llm-firewall.yaml", fs::path(LLMFW_REPO_DIR) / "launchd"};
+    paths_ = llmfw::setup::InstallPaths::forCurrentUser();
+  }
+  void TearDown() override {
+    ::setenv("HOME", saved_home_.c_str(), 1);
+    fs::remove_all(root_);
+  }
+
+  /// Creates real certificate files and records them, without touching a keychain.
+  static llmfw::setup::CaSource fakeCertificates(llmfw::setup::Installation& installation, const llmfw::CertConfig& certs) {
+    const auto files = llmfw::setup::CertFiles::from(certs);
+    for (const auto& path : {files.ca, files.leaf, files.key}) {
+      installation.adoptFile(path);
+    }
+    installation.recordCa(kAbsentCa);
+    (void)llmfw::setup::createCertificates(files, "test-host");
+    return llmfw::setup::CaSource::kCreated;
+  }
+
+  [[nodiscard]] llmfw::setup::KeychainTrust keychain() const {
+    return llmfw::setup::KeychainTrust(root_ / "no-such-security-tool", root_ / "k.keychain-db");
+  }
+
+  /// The message install fails with, or "" if it succeeds.
+  std::string installFailure(llmfw::setup::InstallTools& tools, llmfw::setup::KeychainTrust& kc) {
+    try {
+      (void)llmfw::setup::install(paths_, sources_, tools, kc);
+    } catch (const std::exception& e) {
+      return e.what();
+    }
+    return "";
+  }
+
+  [[nodiscard]] std::vector<fs::path> homeContents() const {
+    std::vector<fs::path> out;
+    for (const auto& entry : fs::recursive_directory_iterator(root_ / "home")) {
+      out.push_back(entry.path());
+    }
+    return out;
+  }
+
+  fs::path root_;
+  std::string saved_home_;
+  llmfw::setup::InstallSources sources_;
+  llmfw::setup::InstallPaths paths_;
+};
+
+}  // namespace
+
+TEST_F(InstallFixture, InstallsEverythingAndUndoLeavesHomeAsItWas) {
+  llmfw::setup::checkInstallable(paths_, sources_);
+  const FakeLaunchctl fake(0, 0);
+  const llmfw::setup::LaunchAgents agents(fake.tool(), 501);
+  llmfw::setup::InstallTools tools{agents, fakeCertificates, "/jdk-21/Home"};
+  auto kc = keychain();
+  const llmfw::setup::InstallReport report = llmfw::setup::install(paths_, sources_, tools, kc);
+
+  EXPECT_FALSE(report.kept_config);
+  EXPECT_TRUE(report.wrote_profile);
+  EXPECT_NE(readText(paths_.config_file).find("\n  mode: full\n"), std::string::npos);
+  EXPECT_EQ(modeOf(paths_.config_file), 0600u);
+  EXPECT_EQ(modeOf(paths_.bin_dir / "llmfw-proxy"), 0700u);
+  EXPECT_EQ(readText(paths_.bin_dir / "llmfw-collector/lib/collector.jar"), "jar");
+  EXPECT_TRUE(fs::exists(paths_.leaf_key));
+  EXPECT_NE(readText(paths_.profile_file).find("egressProxyPacUrl"), std::string::npos);
+  EXPECT_NE(readText(paths_.proxy_plist).find("<string>" + (paths_.bin_dir / "llmfw-proxy").string() + "</string>"),
+            std::string::npos);
+  EXPECT_NE(readText(paths_.collector_plist).find("<string>/jdk-21/Home</string>"), std::string::npos);
+  EXPECT_EQ(fake.calls(), (std::vector<std::string>{"bootstrap gui/501 " + paths_.collector_plist.string(),
+                                                    "bootstrap gui/501 " + paths_.proxy_plist.string()}));
+  const auto manifest = llmfw::setup::readManifest(paths_.manifest);
+  ASSERT_TRUE(manifest);
+  EXPECT_EQ(manifest->loaded_agents, (std::vector<std::string>{"dev.llmfirewall.collector", "dev.llmfirewall.proxy"}));
+  EXPECT_THROW(llmfw::setup::checkInstallable(paths_, sources_), llmfw::setup::InstallPreflightError)
+      << "a second install is refused";
+
+  llmfw::setup::undo(*manifest, paths_.manifest, agents, kc);
+  EXPECT_EQ(homeContents(), std::vector<fs::path>{}) << "undo removes everything install created";
+}
+
+TEST_F(InstallFixture, AFailedStepUndoesWhatWasDone) {
+  const FakeLaunchctl fake(0, 0);
+  const llmfw::setup::LaunchAgents agents(fake.tool(), 501);
+  llmfw::setup::InstallTools tools{agents,
+                                   [](llmfw::setup::Installation&, const llmfw::CertConfig&) -> llmfw::setup::CaSource {
+                                     throw std::runtime_error("the user cancelled the trust prompt");
+                                   },
+                                   "/jdk"};
+  auto kc = keychain();
+  EXPECT_EQ(installFailure(tools, kc), "the user cancelled the trust prompt");
+  EXPECT_EQ(homeContents(), std::vector<fs::path>{});
+  EXPECT_EQ(fake.calls(), std::vector<std::string>{});
+}
+
+TEST_F(InstallFixture, AFailedAgentUndoesEverythingBeforeIt) {
+  const FakeLaunchctl fake(113, 5);  // Nothing is loaded, and bootstrap fails.
+  const llmfw::setup::LaunchAgents agents(fake.tool(), 501);
+  llmfw::setup::InstallTools tools{agents, fakeCertificates, "/jdk"};
+  auto kc = keychain();
+  EXPECT_NE(installFailure(tools, kc).find("bootstrap exited with 5"), std::string::npos);
+  EXPECT_EQ(homeContents(), std::vector<fs::path>{});
+}
+
+TEST_F(InstallFixture, KeepsAnExistingConfigAndProfile) {
+  fs::create_directories(paths_.app_support);
+  writeText(paths_.config_file,
+            llmfw::setup::installedConfig(readText(fs::path(LLMFW_REPO_DIR) / "config/llm-firewall.yaml")) + "# mine\n");
+  writeText(paths_.profile_file, "my profile");
+  const FakeLaunchctl fake(0, 0);
+  const llmfw::setup::LaunchAgents agents(fake.tool(), 501);
+  llmfw::setup::InstallTools tools{agents, fakeCertificates, "/jdk"};
+  auto kc = keychain();
+  const auto report = llmfw::setup::install(paths_, sources_, tools, kc);
+  EXPECT_TRUE(report.kept_config);
+  EXPECT_FALSE(report.wrote_profile);
+  llmfw::setup::undo(*llmfw::setup::readManifest(paths_.manifest), paths_.manifest, agents, kc);
+  EXPECT_NE(readText(paths_.config_file).find("# mine"), std::string::npos) << "never removed";
+  EXPECT_EQ(readText(paths_.profile_file), "my profile");
+}
+
+TEST_F(InstallFixture, PreflightRefusesMissingSourcesAndForeignFiles) {
+  auto missing = sources_;
+  missing.collector_dist = root_ / "nope";
+  EXPECT_THROW(llmfw::setup::checkInstallable(paths_, missing), llmfw::setup::InstallPreflightError);
+  fs::create_directories(paths_.launch_agents_dir);
+  writeText(paths_.proxy_plist, "someone else's");
+  EXPECT_THROW(llmfw::setup::checkInstallable(paths_, sources_), llmfw::setup::InstallPreflightError);
+  EXPECT_EQ(readText(paths_.proxy_plist), "someone else's");
 }
