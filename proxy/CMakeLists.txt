@@ -106,13 +106,14 @@ target_compile_definitions(llmfw-proxy PRIVATE LLMFW_VERSION="${PROJECT_VERSION}
 # Setup library
 add_library(llmfw_setup_core STATIC
   src/setup_ca.cpp
+  src/setup_install.cpp
   src/setup_keychain.cpp
   src/setup_leaf.cpp
   src/setup_paths.cpp
   src/setup_profile.cpp
   src/setup_x509.cpp)
 target_include_directories(llmfw_setup_core PUBLIC include)
-target_link_libraries(llmfw_setup_core PUBLIC llmfw_core)
+target_link_libraries(llmfw_setup_core PUBLIC llmfw_core PRIVATE yaml-cpp::yaml-cpp)
 
 add_executable(llmfw-setup src/setup_main.cpp)
 target_link_libraries(llmfw-setup PRIVATE llmfw_setup_core)
@@ -144,6 +145,7 @@ if (LLMFW_BUILD_TESTS)
     tests/test_random_id.cpp
     tests/test_pac.cpp
     tests/test_setup_ca.cpp
+    tests/test_setup_install.cpp
     tests/test_setup_keychain.cpp
     tests/test_setup_leaf.cpp
     tests/test_setup_paths.cpp
