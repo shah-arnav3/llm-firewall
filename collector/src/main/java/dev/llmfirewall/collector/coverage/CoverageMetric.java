@@ -56,4 +56,6 @@ public enum CoverageMetric {
     DETECTOR_FAILURE,
     /** Exchanges whose events and findings could not be stored, and failed counter flushes. */
     STORE_FAILURE,
+    /** Captures abandoned because processing threw unexpectedly; their exchanges are not stored. */
+    CAPTURE_FAILURE,
 }
