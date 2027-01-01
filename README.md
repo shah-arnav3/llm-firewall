@@ -528,7 +528,7 @@ build/install/llmfw-collector/bin/llmfw-collector --config ../config/llm-firewal
 It creates `ipc.socket_dir` (mode 0700) and listens on `ipc.socket_name` there. Run the
 proxy with `proxy.mode: full` and the same config, and the collector logs `proxy <id>
 connected`. Stop it with Ctrl-C or SIGTERM: its last line is the summary, for example
-`captures received: decrypted=2 http=2 tunnel=1; coverage since last summary:
+`captures processed: decrypted=2 http=2 tunnel=1; coverage since last summary:
 CAPTURES_RECEIVED+5`. Exit codes: 2 for a bad command line or config, 3 if the database
 or the socket cannot be set up.
 

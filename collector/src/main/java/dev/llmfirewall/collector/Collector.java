@@ -56,19 +56,26 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
- * The running collector, as far as it is built: it receives the proxy's frames, counts
- * captures by kind, parses each HTTP request and response body (which counts parse
- * failures and skipped media types), routes the request, surveys the bodies' JSON shape
- * on routed endpoints, labels their text (which counts unknown endpoints, schema drift,
- * adapter failures and segments by source), runs the built-in regex PII patterns, the
- * injection phrase heuristics, the hidden-content checks and the exfil link detector
- * over the segments (counting detections by category, subtype, source and endpoint
- * name), and stores each exchange's events with their masked findings in SQLite. It
- * records coverage (capture-id gaps and the proxy's own stats), and logs and stores it
- * both every {@code summaryInterval} and at close, and deletes stored data past the
- * retention period. Parsed bodies, segments and detections are dropped once stored. Log lines hold counts, metric names, media types, failure
- * codes, endpoint names, JSON key paths with value types, detector subtypes and
- * segment locations, and proxy instance ids only, never capture content.
+ * The running collector, as far as it is built. The receiver thread reads the proxy's
+ * frames and hands each capture to a {@link Pipeline}, whose worker threads, for each
+ * HTTP exchange:
+ * <ul>
+ *   <li>parse the request and response bodies, counting parse failures and skipped
+ *       media types;</li>
+ *   <li>route the request, survey the bodies' JSON shape on routed endpoints, and label
+ *       their text, counting unknown endpoints, schema drift, adapter failures and
+ *       segments by source;</li>
+ *   <li>run the built-in regex PII patterns, the injection phrase heuristics, the
+ *       hidden-content checks and the exfil link detector over the segments, counting
+ *       detections by category, subtype, source and endpoint name;</li>
+ *   <li>store the exchange's events with their masked findings in SQLite.</li>
+ * </ul>
+ * It also records coverage (capture-id gaps and the proxy's own stats), logs and stores
+ * it every {@code summaryInterval} and at close, and deletes stored data past the
+ * retention period. Parsed bodies, segments and detections are dropped once stored. Log
+ * lines hold counts, metric names, media types, failure codes, endpoint names, JSON key
+ * paths with value types, detector subtypes and segment locations, and proxy instance
+ * ids only, never capture content.
  */
 public final class Collector implements AutoCloseable {
 
@@ -84,6 +91,8 @@ public final class Collector implements AutoCloseable {
     static final int EXFIL_MIN_QUERY_CHARS = 16;
     /** The schema's limit on a stored excerpt. */
     static final int EXCERPT_MAX_CHARS = 200;
+    static final int WORKER_THREADS = 2;
+    static final int WORK_QUEUE_CAPACITY = 256;
 
     private static final System.Logger LOG = System.getLogger(Collector.class.getName());
 
@@ -102,6 +111,7 @@ public final class Collector implements AutoCloseable {
     private RetentionJob retention;
     private final Duration summaryInterval;
     private final Map<Capture.PayloadCase, Long> captures = new EnumMap<>(Capture.PayloadCase.class);
+    private Pipeline<Received> pipeline;
     private ScheduledExecutorService scheduler;
 
     public Collector(CollectorConfig config, Clock clock, Duration summaryInterval) {
@@ -127,9 +137,9 @@ public final class Collector implements AutoCloseable {
                                             new FrameDecoder(config.ipc().maxFrameBytes()),
                                             new CaptureGapTracker(coverage), coverage, new CaptureReceiver.Sink() {
                                                 @Override
-                                                public void capture(String proxyInstanceId, Capture capture) {
-                                                    countCapture(capture);
-                                                    process(proxyInstanceId, capture);
+                                                public void capture(String proxyInstanceId, Capture capture)
+                                                    throws InterruptedException {
+                                                    pipeline.submit(new Received(proxyInstanceId, capture));
                                                 }
 
                                                 @Override
@@ -139,8 +149,10 @@ public final class Collector implements AutoCloseable {
                                             });
     }
 
+    private record Received(String proxyInstanceId, Capture capture) {}
+
     /**
-     * Opens the store, starts retention, binds the socket and starts receiving.
+     * Opens the store, starts retention and the workers, binds the socket and starts receiving.
      *
      * @throws IOException  as {@link SqliteStore#open} or {@link CaptureReceiver#start()} does
      * @throws SQLException as {@link SqliteStore#open} does
@@ -149,13 +161,14 @@ public final class Collector implements AutoCloseable {
         store = SqliteStore.open(storeConfig.databasePath());
         retention = new RetentionJob(store, storeConfig.retentionDays(), clock);
         retention.start();
+        pipeline = new Pipeline<>(WORKER_THREADS, WORK_QUEUE_CAPACITY, this::handle, coverage);
         receiver.start();
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> Thread.ofPlatform().daemon().name("summary").unstarted(r));
         scheduler.scheduleAtFixedRate(this::logSummary, summaryInterval.toMillis(), summaryInterval.toMillis(),
                                       TimeUnit.MILLISECONDS);
     }
 
-    /** Captures received so far, by payload kind. */
+    /** Captures processed so far, whether or not processing succeeded, by payload kind. */
     public synchronized Map<Capture.PayloadCase, Long> captureCounts() {
         return Map.copyOf(captures);
     }
@@ -181,18 +194,24 @@ public final class Collector implements AutoCloseable {
         final String coverageText = deltas.stream()
             .map(d -> d.metric() + (d.dimension().isEmpty() ? "" : "[" + d.dimension() + "]") + "+" + d.delta())
             .collect(Collectors.joining(" "));
-        LOG.log(System.Logger.Level.INFO, "captures received: {0}; coverage since last summary: {1}",
+        LOG.log(System.Logger.Level.INFO, "captures processed: {0}; coverage since last summary: {1}",
                 counts.isEmpty() ? "none" : counts, coverageText.isEmpty() ? "none" : coverageText);
         return deltas;
     }
 
-    /** Stops receiving, logs and stores a last summary, then closes the store. */
+    /**
+     * Stops receiving, processes the captures already received, logs and stores a last
+     * summary, then closes the store.
+     */
     @Override
     public void close() throws IOException {
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
         receiver.close();
+        if (pipeline != null) {
+            pipeline.close();
+        }
         logSummary();
         if (retention != null) {
             retention.close();
@@ -203,6 +222,14 @@ public final class Collector implements AutoCloseable {
             } catch (SQLException e) {
                 throw new IOException("closing the store", e);
             }
+        }
+    }
+
+    private void handle(Received received) {
+        try {
+            process(received.proxyInstanceId(), received.capture());
+        } finally {
+            countCapture(received.capture());
         }
     }
 
