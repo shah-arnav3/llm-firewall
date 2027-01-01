@@ -28,6 +28,10 @@
 //       install created, keeping directories that hold anything else. --purge also
 //       deletes the database, logs, models and config. Removing the profile stays the
 //       user's step in System Settings.
+//   llmfw-setup status
+//       Reports, changing nothing: whether it is installed, each LaunchAgent, the CA's
+//       trust, the leaf's expiry, the collector's socket, the database size, and whether
+//       Claude's proxy profile is installed.
 //   llmfw-setup --help | --version
 //
 // Exit codes: 0 ok; 1 usage; 2 preflight failed (bad config, certificates exist
@@ -35,7 +39,10 @@
 // missing build, no Java 21, or the proxy's port in use); 4 other failure, including a
 // cancelled macOS prompt.
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <optional>
@@ -49,6 +56,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "llmfw/cert_store.hpp"
 #include "llmfw/config.hpp"
 #include "llmfw/pac.hpp"
 #include "llmfw/random_id.hpp"
@@ -69,6 +77,7 @@ constexpr std::string_view kUsage =
     "       llmfw-setup untrust\n"
     "       llmfw-setup install [--repo <dir>]\n"
     "       llmfw-setup uninstall [--purge]\n"
+    "       llmfw-setup status\n"
     "       llmfw-setup --help | --version\n";
 
 int usage() {
@@ -258,6 +267,14 @@ bool portInUse(const std::string& address, std::uint16_t port) {
   return connected;
 }
 
+/// Whether Claude's managed preferences exist for this user, which is where macOS puts
+/// an installed proxy profile's settings.
+bool claudeProfileInstalled() {
+  const passwd* user = ::getpwuid(::getuid());
+  return user != nullptr && std::filesystem::exists(std::filesystem::path("/Library/Managed Preferences") /
+                                                    user->pw_name / "com.anthropic.claudefordesktop.plist");
+}
+
 int install(int argc, char** argv) {
   namespace setup = llmfw::setup;
   namespace fs = std::filesystem;
@@ -322,10 +339,7 @@ int install(int argc, char** argv) {
   }
   std::printf("Started the LaunchAgents %s and %s; their logs are in %s.\n", setup::kCollectorAgentLabel,
               setup::kProxyAgentLabel, paths.logs_dir.c_str());
-  const passwd* user = ::getpwuid(::getuid());
-  const fs::path managed = fs::path("/Library/Managed Preferences") / (user != nullptr ? user->pw_name : "") /
-                           "com.anthropic.claudefordesktop.plist";
-  if (user != nullptr && fs::exists(managed)) {
+  if (claudeProfileInstalled()) {
     std::puts("Claude's proxy profile is already installed. Quit Claude (Cmd-Q) and start it again.");
   } else {
     std::printf("Last step: open \"%s\", approve it in System Settings > General > Device Management,\n",
@@ -369,6 +383,62 @@ int uninstall(int argc, char** argv) {
   return kExitOk;
 }
 
+int status(int argc, char** /*argv*/) {
+  namespace setup = llmfw::setup;
+  namespace fs = std::filesystem;
+  if (argc != 2) {
+    return usage();
+  }
+  const setup::InstallPaths paths = setup::InstallPaths::forCurrentUser();
+  const std::optional<setup::InstallManifest> manifest = setup::readManifest(paths.manifest);
+  std::printf("Installed:        %s\n", manifest ? ("yes (" + paths.manifest.string() + ")").c_str() : "no");
+  const setup::LaunchAgents agents;
+  for (const char* label : {setup::kCollectorAgentLabel, setup::kProxyAgentLabel}) {
+    std::printf("Agent %-26s %s\n", (std::string(label) + ":").c_str(), agents.isLoaded(label) ? "loaded" : "not loaded");
+  }
+  if (manifest && !manifest->ca_sha256_fingerprint.empty()) {
+    const auto installed = setup::KeychainTrust().findInstalled();
+    const bool trusted = std::any_of(installed.begin(), installed.end(), [&](const setup::InstalledCa& ca) {
+      return ca.trusted && ca.sha256_fingerprint == manifest->ca_sha256_fingerprint;
+    });
+    std::printf("CA:               %s...  %s\n", manifest->ca_sha256_fingerprint.substr(0, 16).c_str(),
+                trusted ? "trusted in your keychain" : "NOT trusted");
+  }
+  if (!fs::exists(paths.config_file)) {
+    std::printf("Config:           missing (%s)\n", paths.config_file.c_str());
+  } else {
+    try {
+      const llmfw::ProxyConfig config = llmfw::loadProxyConfig(paths.config_file);
+      try {
+        const std::time_t until = std::chrono::system_clock::to_time_t(llmfw::LeafCertStore::load(config.certs).notAfter());
+        std::tm utc{};
+        ::gmtime_r(&until, &utc);
+        char date[16];
+        std::strftime(date, sizeof date, "%Y-%m-%d", &utc);
+        const auto days = std::chrono::duration_cast<std::chrono::days>(
+            std::chrono::system_clock::from_time_t(until) - std::chrono::system_clock::now()).count();
+        std::printf("Leaf:             valid until %s (%lld days)\n", date, static_cast<long long>(days));
+      } catch (const llmfw::CertStoreError& e) {
+        std::printf("Leaf:             unusable: %s\n", e.what());
+      }
+      std::printf("Collector socket: %s\n",
+                  fs::exists(config.ipc.socket_dir / config.ipc.socket_name) ? "present" : "missing");
+    } catch (const llmfw::ConfigError& e) {
+      std::printf("Config:           invalid: %s\n", e.what());
+    }
+  }
+  std::error_code no_size;
+  const std::uintmax_t db_bytes = fs::file_size(paths.database, no_size);
+  if (no_size) {
+    std::puts("Database:         none yet");
+  } else {
+    std::printf("Database:         %.1f MiB (%s)\n", static_cast<double>(db_bytes) / (1024.0 * 1024.0),
+                paths.database.c_str());
+  }
+  std::printf("Claude profile:   %s\n", claudeProfileInstalled() ? "installed" : "not installed");
+  return kExitOk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -402,6 +472,9 @@ int main(int argc, char** argv) {
     }
     if (command == "uninstall") {
       return uninstall(argc, argv);
+    }
+    if (command == "status") {
+      return status(argc, argv);
     }
     return usage();
   } catch (const std::exception& e) {

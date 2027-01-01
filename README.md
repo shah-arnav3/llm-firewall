@@ -378,7 +378,10 @@ at the repository from elsewhere.
    and `dev.llmfirewall.proxy.plist`, and loads them (`launchctl bootstrap gui/<uid>`).
 
 Every change is recorded in `install-manifest.json` as it is made, which uninstall
-uses. If any step fails, the changes made so far are undone.
+uses. If any step fails, the changes made so far are undone. `llmfw-setup status` then
+shows, changing nothing, whether each agent is loaded, whether the CA is trusted, when
+the leaf expires, whether the collector's socket is up, the database size, and whether
+Claude's profile is installed.
 
 It does **not** change system proxy settings, browser settings, any other app's
 settings, the system keychain, or anything that needs `sudo`. The only setting of

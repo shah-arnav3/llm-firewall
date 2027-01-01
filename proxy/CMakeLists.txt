@@ -204,6 +204,12 @@ if (LLMFW_BUILD_TESTS)
   add_test(NAME llmfw-setup.uninstall-nothing-installed COMMAND llmfw-setup uninstall)
   set_tests_properties(llmfw-setup.uninstall-nothing-installed PROPERTIES
     ENVIRONMENT "HOME=${LLMFW_FAKE_HOME}" PASS_REGULAR_EXPRESSION "Nothing to uninstall")
+  # Read-only: launchctl print and the keychain list.
+  add_test(NAME llmfw-setup.status-not-installed COMMAND llmfw-setup status)
+  set_tests_properties(llmfw-setup.status-not-installed PROPERTIES
+    ENVIRONMENT "HOME=${LLMFW_FAKE_HOME}" PASS_REGULAR_EXPRESSION "Installed: +no")
+  add_test(NAME llmfw-setup.status-bad-argument COMMAND llmfw-setup status --verbose)
+  set_tests_properties(llmfw-setup.status-bad-argument PROPERTIES WILL_FAIL TRUE)
   set(LLMFW_FAKE_PROFILE ${CMAKE_CURRENT_BINARY_DIR}/test-profile.mobileconfig)
   add_test(NAME llmfw-setup.profile
     COMMAND llmfw-setup profile --config ${LLMFW_REPO_CONFIG} --output ${LLMFW_FAKE_PROFILE})
