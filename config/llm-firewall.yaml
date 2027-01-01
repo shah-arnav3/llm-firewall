@@ -32,8 +32,8 @@ proxy:
   # breaker then tunnels that host for a while). When true, the proxy refuses to start
   # (exit code 5) if the certificates are missing or invalid.
   decrypt: false
-  # ALPN protocols offered to the CLIENT on decrypted connections. Phase 0 is HTTP/1.1
-  # only. Adding "h2" needs the planned nghttp2 HttpSession (not implemented).
+  # ALPN protocols offered to the CLIENT on decrypted connections. Only "http/1.1" is
+  # accepted: the proxy parses HTTP/1.1 alone, so HTTP/2 traffic could not be captured.
   client_alpn: ["http/1.1"]
   upstream:
     connect_timeout_ms: 10000

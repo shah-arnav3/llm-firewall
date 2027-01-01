@@ -33,8 +33,8 @@ using ClientHandshakeHandler = std::function<void(const boost::system::error_cod
 /// offers ALPN but none of those, the handshake continues without ALPN, which means HTTP/1.1.
 class ClientTlsTerminator {
  public:
-  /// @param client_alpn protocols we may select, such as {"http/1.1"}. There is no h2
-  ///        until an HttpSession for HTTP/2 exists.
+  /// @param client_alpn protocols we may select, such as {"http/1.1"}. The config
+  ///        accepts only "http/1.1", since only HTTP/1.1 is parsed.
   /// @throws std::invalid_argument for an invalid ALPN name.
   /// @throws std::runtime_error on an OpenSSL failure.
   ClientTlsTerminator(const LeafCertStore& certs, std::vector<std::string> client_alpn);
