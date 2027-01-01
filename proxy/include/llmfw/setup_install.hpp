@@ -7,8 +7,11 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#include "llmfw/setup_keychain.hpp"
 
 namespace llmfw::setup {
 
@@ -68,5 +71,52 @@ class LaunchAgents {
   std::filesystem::path launchctl_;
   std::string domain_;  ///< "gui/<uid>"
 };
+
+/// Makes install's changes and records each one in the manifest, saving it at
+/// `manifest_path` after every change, so an install that stops partway still leaves a
+/// manifest that undo can follow. Single-threaded.
+class Installation {
+ public:
+  explicit Installation(std::filesystem::path manifest_path);
+
+  [[nodiscard]] const InstallManifest& manifest() const { return manifest_; }
+
+  /// Creates `dir` and any missing parents with mode 0700, recording the ones it created.
+  /// @throws std::system_error on an I/O error.
+  void createDirectory(const std::filesystem::path& dir);
+
+  /// Writes `path` atomically with `mode` and records it.
+  /// @throws std::system_error on an I/O error.
+  void writeFile(const std::filesystem::path& path, std::string_view contents, mode_t mode);
+
+  /// Copies the file or directory tree at `from` to `to`, keeping file modes, and records
+  /// every file and directory it creates. An existing `to` is an error, so nothing
+  /// install did not create is ever recorded.
+  /// @throws std::system_error on an I/O error, or if `to` exists.
+  void copy(const std::filesystem::path& from, const std::filesystem::path& to);
+
+  /// Records a file install did not write but adopted, such as existing certificates,
+  /// so undo removes it too.
+  void adoptFile(const std::filesystem::path& path);
+
+  void recordCa(const std::string& sha256_fingerprint);
+  void recordAgent(const std::string& label);
+
+ private:
+  void save() const;
+
+  std::filesystem::path manifest_path_;
+  InstallManifest manifest_;
+};
+
+/// Reverses a manifest: boots out its agents, untrusts its CA (macOS asks the user to
+/// confirm), removes its files, then its directories, newest first, keeping any that
+/// still hold files install did not create (such as the database and logs), and finally
+/// the manifest at `manifest_path`. Missing files, agents and CAs are skipped, so undo
+/// can be repeated after a partial failure. Touches nothing the manifest does not name.
+/// @throws std::runtime_error if launchctl or the keychain fails; what was undone so
+///         far stays undone and the manifest is kept.
+void undo(const InstallManifest& manifest, const std::filesystem::path& manifest_path, const LaunchAgents& agents,
+          KeychainTrust& keychain);
 
 }  // namespace llmfw::setup

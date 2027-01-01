@@ -133,4 +133,78 @@ bool LaunchAgents::isLoaded(const std::string& label) const {
   return runToolStatus(launchctl_, {"print", domain_ + "/" + label}, ToolOutput::kDiscard) == 0;
 }
 
+Installation::Installation(std::filesystem::path manifest_path) : manifest_path_(std::move(manifest_path)) {}
+
+void Installation::createDirectory(const std::filesystem::path& dir) {
+  std::vector<std::filesystem::path> missing;
+  for (std::filesystem::path p = dir; !p.empty() && !std::filesystem::exists(p); p = p.parent_path()) {
+    missing.push_back(p);
+  }
+  for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+    std::filesystem::create_directory(*it);
+    std::filesystem::permissions(*it, std::filesystem::perms::owner_all);
+    manifest_.created_dirs.push_back(*it);
+    save();
+  }
+}
+
+void Installation::writeFile(const std::filesystem::path& path, std::string_view contents, mode_t mode) {
+  manifest_.created_files.push_back(path);  // Recorded first: a write that fails partway leaves nothing unrecorded.
+  save();
+  writeFileAtomically(path, contents, mode);
+}
+
+void Installation::copy(const std::filesystem::path& from, const std::filesystem::path& to) {
+  namespace fs = std::filesystem;
+  if (fs::exists(fs::symlink_status(to))) {
+    throw std::system_error(std::make_error_code(std::errc::file_exists), to.string());
+  }
+  if (!fs::is_directory(from)) {
+    manifest_.created_files.push_back(to);
+    save();
+    fs::copy_file(from, to);
+    return;
+  }
+  createDirectory(to);
+  for (const fs::directory_entry& entry : fs::directory_iterator(from)) {
+    copy(entry.path(), to / entry.path().filename());
+  }
+}
+
+void Installation::adoptFile(const std::filesystem::path& path) {
+  manifest_.created_files.push_back(path);
+  save();
+}
+
+void Installation::recordCa(const std::string& sha256_fingerprint) {
+  manifest_.ca_sha256_fingerprint = sha256_fingerprint;
+  save();
+}
+
+void Installation::recordAgent(const std::string& label) {
+  manifest_.loaded_agents.push_back(label);
+  save();
+}
+
+void Installation::save() const { writeManifest(manifest_, manifest_path_); }
+
+void undo(const InstallManifest& manifest, const std::filesystem::path& manifest_path, const LaunchAgents& agents,
+          KeychainTrust& keychain) {
+  namespace fs = std::filesystem;
+  for (auto it = manifest.loaded_agents.rbegin(); it != manifest.loaded_agents.rend(); ++it) {
+    (void)agents.bootout(*it);
+  }
+  if (!manifest.ca_sha256_fingerprint.empty()) {
+    (void)keychain.untrustCa(manifest.ca_sha256_fingerprint);
+  }
+  for (auto it = manifest.created_files.rbegin(); it != manifest.created_files.rend(); ++it) {
+    fs::remove(*it);
+  }
+  for (auto it = manifest.created_dirs.rbegin(); it != manifest.created_dirs.rend(); ++it) {
+    std::error_code kept;  // A directory that still holds other files stays.
+    fs::remove(*it, kept);
+  }
+  fs::remove(manifest_path);
+}
+
 }  // namespace llmfw::setup

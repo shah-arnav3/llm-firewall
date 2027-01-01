@@ -165,3 +165,74 @@ TEST(LaunchdTemplates, BothRenderIntoValidPlists) {
                                           llmfw::setup::ToolOutput::kDiscard), 0) << label;
   }
 }
+
+namespace {
+
+/// A CA fingerprint that is in no keychain, so untrusting it runs no tool.
+const std::string kAbsentCa(64, 'e');
+
+unsigned modeOf(const fs::path& path) {
+  struct stat st {};
+  return ::stat(path.c_str(), &st) == 0 ? st.st_mode & 0777 : 0;
+}
+
+}  // namespace
+
+TEST(Installation, RecordsEachChangeAndSavesTheManifestAfterIt) {
+  TempDir tmp;
+  const fs::path manifest = tmp.path() / "m.json";
+  const fs::path src = tmp.path() / "src";
+  fs::create_directories(src / "lib");
+  writeText(src / "run", "#!/bin/sh\n");
+  fs::permissions(src / "run", fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec);
+  writeText(src / "lib" / "a.jar", "jar");
+
+  llmfw::setup::Installation installation(manifest);
+  installation.createDirectory(tmp.path() / "a" / "b");
+  installation.writeFile(tmp.path() / "a" / "b" / "config.yaml", "x: 1\n", 0600);
+  installation.copy(src, tmp.path() / "a" / "b" / "dist");
+  installation.adoptFile(tmp.path() / "ca.pem");
+  installation.recordCa(kAbsentCa);
+  installation.recordAgent("dev.llmfirewall.proxy");
+
+  const auto& m = installation.manifest();
+  EXPECT_EQ(m.created_dirs, (std::vector<fs::path>{tmp.path() / "a", tmp.path() / "a" / "b", tmp.path() / "a/b/dist",
+                                                   tmp.path() / "a/b/dist/lib"}));
+  EXPECT_EQ(m.created_files.size(), 4u);
+  EXPECT_EQ(m.loaded_agents, std::vector<std::string>{"dev.llmfirewall.proxy"});
+  EXPECT_EQ(llmfw::setup::readManifest(manifest), m) << "saved after the last change";
+  EXPECT_EQ(modeOf(tmp.path() / "a"), 0700u);
+  EXPECT_EQ(modeOf(tmp.path() / "a/b/config.yaml"), 0600u);
+  EXPECT_EQ(modeOf(tmp.path() / "a/b/dist/run"), 0750u) << "copies keep file modes";
+  EXPECT_EQ(readText(tmp.path() / "a/b/dist/lib/a.jar"), "jar");
+  EXPECT_THROW(installation.copy(src, tmp.path() / "a" / "b" / "dist"), std::system_error) << "never over existing files";
+}
+
+TEST(Installation, UndoReversesTheManifestAndKeepsFilesInstallDidNotCreate) {
+  TempDir tmp;
+  const fs::path manifest = tmp.path() / "m.json";
+  llmfw::setup::Installation installation(manifest);
+  installation.createDirectory(tmp.path() / "app" / "bin");
+  installation.writeFile(tmp.path() / "app" / "bin" / "tool", "t", 0755);
+  installation.recordCa(kAbsentCa);
+  installation.recordAgent("dev.llmfirewall.proxy");
+  installation.recordAgent("dev.llmfirewall.collector");
+  writeText(tmp.path() / "app" / "llm-firewall.db", "data");  // Made later by the collector.
+
+  const FakeLaunchctl loaded(0, 0);
+  llmfw::setup::KeychainTrust keychain(tmp.path() / "no-such-security-tool", tmp.path() / "k.keychain-db");
+  llmfw::setup::undo(installation.manifest(), manifest, llmfw::setup::LaunchAgents(loaded.tool(), 501), keychain);
+
+  EXPECT_EQ(loaded.calls(), (std::vector<std::string>{"print gui/501/dev.llmfirewall.collector",
+                                                      "bootout gui/501/dev.llmfirewall.collector",
+                                                      "print gui/501/dev.llmfirewall.proxy",
+                                                      "bootout gui/501/dev.llmfirewall.proxy"}));
+  EXPECT_FALSE(fs::exists(tmp.path() / "app" / "bin"));
+  EXPECT_TRUE(fs::exists(tmp.path() / "app" / "llm-firewall.db")) << "and so its directory stays";
+  EXPECT_FALSE(fs::exists(manifest));
+
+  const FakeLaunchctl unloaded(113, 0);
+  EXPECT_NO_THROW(llmfw::setup::undo(installation.manifest(), manifest, llmfw::setup::LaunchAgents(unloaded.tool(), 501),
+                                     keychain))
+      << "undo can be repeated";
+}
