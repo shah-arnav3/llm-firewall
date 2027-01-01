@@ -88,7 +88,7 @@ class CollectorTest {
     @Test
     void countsCapturesAndRecordsCoverage() throws Exception {
         final CollectorConfig config = new CollectorConfig(new CollectorConfig.Ipc(tmp.resolve("run"), "c.sock", 1 << 20),
-                                                           CollectorConfig.Processing.DEFAULTS,
+                                                           CollectorConfig.Processing.DEFAULTS, CollectorConfig.Detect.defaults(),
                                                            new CollectorConfig.Store(tmp.resolve("fw.db"), 90));
         try (Collector collector = new Collector(config, Clock.systemDefaultZone(), Duration.ofHours(1))) {
             collector.start();

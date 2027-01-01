@@ -1,12 +1,16 @@
 package dev.llmfirewall.collector.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import dev.llmfirewall.collector.detect.pii.PiiPattern;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -36,6 +40,7 @@ class ConfigLoaderTest {
         assertEquals(new CollectorConfig.Store(HOME.resolve("Library/Application Support/llm-firewall/llm-firewall.db"), 90),
                      cfg.store());
         assertEquals(CollectorConfig.Processing.DEFAULTS, cfg.processing(), "the defaults match the example config");
+        assertEquals(CollectorConfig.Detect.defaults(), cfg.detect(), "the defaults match the example config");
     }
 
     @Test
@@ -77,6 +82,45 @@ class ConfigLoaderTest {
                      failure(ipc + "collector:\n  worker_threads: 0\n"));
         assertEquals("collector.json_max_string_length: must be a positive integer below 2^31",
                      failure(ipc + "collector:\n  json_max_string_length: big\n"));
+    }
+
+    @Test
+    void readsTheDetectSection() throws IOException {
+        final CollectorConfig.Detect detect = ConfigLoader.load(write("version: 1\nipc:\n  socket_dir: /tmp/run\ndetect:\n"
+            + "  pii:\n    builtin: [jwt, email]\n    custom_patterns:\n      - name: employee_id\n"
+            + "        regex: \"\\\\bEMP-[0-9]{6}\\\\b\"\n    ner:\n      enabled: true\n"
+            + "  injection:\n    heuristics:\n      enabled: false\n    hidden_content:\n      enabled: true\n"
+            + "      min_encoded_blob_chars: 64\n    excerpt_max_chars: 80\n"
+            + "  exfil:\n    allowlisted_link_domains: [example.org]\n    min_query_chars: 4\n")).detect();
+        assertEquals(List.of("jwt", "email", "employee_id"), detect.piiPatterns().stream().map(PiiPattern::name).toList());
+        assertTrue(detect.piiPatterns().get(2).pattern().matcher("id EMP-123456 here").find());
+        assertEquals(List.of(false, true, 64, 80, Set.of("example.org"), 4),
+                     List.of(detect.injectionHeuristics(), detect.hiddenContent(), detect.minEncodedBlobChars(),
+                             detect.excerptMaxChars(), detect.exfilAllowlist(), detect.exfilMinQueryChars()));
+        assertEquals(List.of(), ConfigLoader.load(write("version: 1\nipc:\n  socket_dir: /tmp/run\n"
+            + "detect:\n  pii:\n    builtin: []\n")).detect().piiPatterns(), "an empty list turns the built-ins off");
+    }
+
+    @Test
+    void checksTheDetectSection() throws IOException {
+        final String pii = "version: 1\nipc:\n  socket_dir: /tmp/run\ndetect:\n  pii:\n";
+        final String custom = pii + "    custom_patterns:\n      - name: ";
+        assertEquals("detect: must be a mapping", failure("version: 1\nipc:\n  socket_dir: /tmp/run\ndetect: 3\n"));
+        assertEquals("detect.pii.builtin: unknown built-in PII pattern: passport", failure(pii + "    builtin: [passport]\n"));
+        assertEquals("detect.pii.custom_patterns[0].name: must be 1 to 64 letters, digits, _ or -",
+                     failure(custom + "\"a b\"\n        regex: x\n"));
+        assertEquals("detect.pii.custom_patterns[0].name: email is already a pattern name",
+                     failure(custom + "email\n        regex: x\n"));
+        assertEquals("detect.pii.custom_patterns[0].regex: must be a non-empty string", failure(custom + "a\n"));
+        final String invalid = failure(custom + "a\n        regex: \"(?=secret)\"\n");
+        assertTrue(invalid.startsWith("detect.pii.custom_patterns[0].regex: not a valid RE2 pattern"), invalid);
+        assertFalse(invalid.contains("secret"), "the pattern itself is not quoted");
+        final String injection = "version: 1\nipc:\n  socket_dir: /tmp/run\ndetect:\n  injection:\n";
+        assertEquals("detect.injection.excerpt_max_chars: must be at most 200", failure(injection + "    excerpt_max_chars: 201\n"));
+        assertEquals("detect.injection.heuristics.enabled: must be true or false",
+                     failure(injection + "    heuristics:\n      enabled: maybe\n"));
+        assertEquals("detect.exfil.allowlisted_link_domains: must be a list of strings",
+                     failure("version: 1\nipc:\n  socket_dir: /tmp/run\ndetect:\n  exfil:\n    allowlisted_link_domains: [1]\n"));
     }
 
     @Test

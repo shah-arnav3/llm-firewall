@@ -27,6 +27,7 @@ import org.yaml.snakeyaml.error.YAMLException;
  *       {@code dedup_cache_entries} are positive integers, defaulting to
  *       {@link CollectorConfig.Processing#DEFAULTS}; its other keys belong to stages not
  *       built yet and are ignored;</li>
+ *   <li>the {@code detect} section is optional and checked by {@link DetectSection};</li>
  *   <li>the {@code store} section is optional. {@code store.database_path} (default
  *       {@code ~/Library/Application Support/llm-firewall/llm-firewall.db}) is a string, and
  *       {@code store.retention_days} (default 90) a positive integer.</li>
@@ -63,8 +64,10 @@ public final class ConfigLoader {
         if (!Integer.valueOf(1).equals(root.get("version"))) {
             throw new ConfigException("version: must be 1");
         }
-        return new CollectorConfig(parseIpc(section(root, "ipc")), parseProcessing(optionalSection(root, "collector")),
-                                   parseStore(optionalSection(root, "store")));
+        return new CollectorConfig(parseIpc(section(root, "ipc")),
+                                   parseProcessing(optionalSection(root, "collector", "collector")),
+                                   DetectSection.parse(optionalSection(root, "detect", "detect")),
+                                   parseStore(optionalSection(root, "store", "store")));
     }
 
     private static CollectorConfig.Processing parseProcessing(Map<?, ?> collector) {
@@ -114,10 +117,10 @@ public final class ConfigLoader {
         return map;
     }
 
-    /** The optional mapping at {@code key}, or an empty one if it is missing or null. */
-    private static Map<?, ?> optionalSection(Map<?, ?> root, String key) {
-        if (!(valueOr(root, key, Map.of()) instanceof Map<?, ?> map)) {
-            throw new ConfigException(key + ": must be a mapping");
+    /** The optional mapping at {@code key}, or an empty one if it is missing or null; {@code fullKey} names it in the error. */
+    static Map<?, ?> optionalSection(Map<?, ?> parent, String key, String fullKey) {
+        if (!(valueOr(parent, key, Map.of()) instanceof Map<?, ?> map)) {
+            throw new ConfigException(fullKey + ": must be a mapping");
         }
         return map;
     }
@@ -126,7 +129,7 @@ public final class ConfigLoader {
      * The positive int at the last part of the dotted {@code key}, or {@code fallback} if
      * it is missing; the full key names it in the error.
      */
-    private static int positiveInt(Map<?, ?> map, String key, int fallback) {
+    static int positiveInt(Map<?, ?> map, String key, int fallback) {
         final Object value = valueOr(map, key.substring(key.lastIndexOf('.') + 1), fallback);
         if (!(value instanceof Integer number) || number <= 0) {
             throw new ConfigException(key + ": must be a positive integer below 2^31");
@@ -135,7 +138,7 @@ public final class ConfigLoader {
     }
 
     /** The value at {@code key}, or {@code fallback} if it is missing or null. */
-    private static Object valueOr(Map<?, ?> map, String key, Object fallback) {
+    static Object valueOr(Map<?, ?> map, String key, Object fallback) {
         final Object value = map.get(key);
         return value == null ? fallback : value;
     }
