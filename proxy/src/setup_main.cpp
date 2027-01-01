@@ -16,11 +16,18 @@
 //   llmfw-setup untrust
 //       Removes the trust settings and the certificate of every llm-firewall CA in the
 //       keychain (macOS asks to confirm each).
+//   llmfw-setup install [--repo <dir>]
+//       Installs from a built repository (default: the current directory): the config,
+//       the certificates (an existing trusted pair is adopted), the binaries and the
+//       collector, the profile file, and the two LaunchAgents. Every change goes into
+//       the install manifest; if a step fails, the changes so far are undone. Installing
+//       the profile stays the user's step in System Settings.
 //   llmfw-setup --help | --version
 //
 // Exit codes: 0 ok; 1 usage; 2 preflight failed (bad config, certificates exist
-// without --force, or ca.pem missing or not an llm-firewall CA); 4 other failure,
-// including a cancelled macOS prompt.
+// without --force, ca.pem missing or not an llm-firewall CA, already installed, a
+// missing build, no Java 21, or the proxy's port in use); 4 other failure, including a
+// cancelled macOS prompt.
 
 #include <cstdio>
 #include <exception>
@@ -30,12 +37,17 @@
 #include <string_view>
 #include <vector>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pwd.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "llmfw/config.hpp"
 #include "llmfw/pac.hpp"
 #include "llmfw/random_id.hpp"
 #include "llmfw/setup_certs.hpp"
+#include "llmfw/setup_install.hpp"
 #include "llmfw/setup_keychain.hpp"
 #include "llmfw/setup_paths.hpp"
 #include "llmfw/setup_profile.hpp"
@@ -49,6 +61,7 @@ constexpr std::string_view kUsage =
     "       llmfw-setup certs [--config <path>] [--force]\n"
     "       llmfw-setup trust [--config <path>]\n"
     "       llmfw-setup untrust\n"
+    "       llmfw-setup install [--repo <dir>]\n"
     "       llmfw-setup --help | --version\n";
 
 int usage() {
@@ -213,6 +226,109 @@ int untrust(int argc, char** /*argv*/) {
   return kExitOk;
 }
 
+/// Whether something accepts connections on the loopback address and port.
+bool portInUse(const std::string& address, std::uint16_t port) {
+  sockaddr_storage storage{};
+  socklen_t length = 0;
+  if (auto* v4 = reinterpret_cast<sockaddr_in*>(&storage); inet_pton(AF_INET, address.c_str(), &v4->sin_addr) == 1) {
+    v4->sin_family = AF_INET;
+    v4->sin_port = htons(port);
+    length = sizeof *v4;
+  } else if (auto* v6 = reinterpret_cast<sockaddr_in6*>(&storage);
+             inet_pton(AF_INET6, address.c_str(), &v6->sin6_addr) == 1) {
+    v6->sin6_family = AF_INET6;
+    v6->sin6_port = htons(port);
+    length = sizeof *v6;
+  } else {
+    return false;
+  }
+  const int fd = ::socket(storage.ss_family, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  const bool connected = ::connect(fd, reinterpret_cast<sockaddr*>(&storage), length) == 0;
+  ::close(fd);
+  return connected;
+}
+
+int install(int argc, char** argv) {
+  namespace setup = llmfw::setup;
+  namespace fs = std::filesystem;
+  fs::path repo = ".";
+  for (int i = 2; i < argc; ++i) {
+    if (std::string_view(argv[i]) == "--repo" && i + 1 < argc) {
+      repo = argv[++i];
+    } else {
+      return usage();
+    }
+  }
+  const setup::InstallPaths paths = setup::InstallPaths::forCurrentUser();
+  const setup::InstallSources sources{repo / "proxy/build/llmfw-proxy", repo / "proxy/build/llmfw-setup",
+                                      repo / "collector/build/install/llmfw-collector", repo / "config/llm-firewall.yaml",
+                                      repo / "launchd"};
+  fs::path java;
+  llmfw::ProxyConfig config;
+  try {
+    setup::checkInstallable(paths, sources);
+    java = setup::findJava21();
+    config = llmfw::loadProxyConfig(fs::exists(paths.config_file) ? paths.config_file : sources.config_template);
+  } catch (const setup::InstallPreflightError& e) {
+    error(e.what());
+    return kExitPreflight;
+  } catch (const llmfw::ConfigError& e) {
+    error(std::string("configuration: ") + e.what());
+    return kExitPreflight;
+  } catch (const std::runtime_error& e) {
+    error(e.what());
+    return kExitPreflight;
+  }
+  if (portInUse(config.listen.address, config.listen.port)) {
+    error("port " + std::to_string(config.listen.port) + " is in use; stop whatever listens there (another llmfw-proxy?)");
+    return kExitPreflight;
+  }
+
+  setup::KeychainTrust keychain;
+  const setup::LaunchAgents agents;
+  setup::InstallTools tools{agents,
+                            [&keychain](setup::Installation& installation, const llmfw::CertConfig& certs) {
+                              return setup::installCertificates(installation, keychain, certs, hostName());
+                            },
+                            java};
+  std::puts("Installing. Unless a trusted llm-firewall CA is already in place, macOS will ask you to confirm trusting one.");
+  setup::InstallReport report;
+  try {
+    report = setup::install(paths, sources, tools, keychain);
+  } catch (const std::exception& e) {
+    error(std::string("install failed and was undone: ") + e.what());
+    return kExitFailure;
+  }
+
+  std::printf("Installed into %s; the manifest is %s.\n", paths.app_support.c_str(), paths.manifest.c_str());
+  std::puts(report.ca == setup::CaSource::kAdopted ? "Adopted the CA and leaf already trusted in your keychain."
+                                                   : "Created a CA, destroyed its key, and trusted it in your login keychain.");
+  if (report.kept_config) {
+    const llmfw::ProxyConfig kept = llmfw::loadProxyConfig(paths.config_file);
+    std::printf("Kept your config %s.\n", paths.config_file.c_str());
+    if (kept.mode != llmfw::CaptureMode::kFull || !kept.decrypt) {
+      std::puts("  Warning: it does not set proxy.mode: full and proxy.decrypt: true, so nothing is analyzed.");
+    }
+  }
+  std::printf("Started the LaunchAgents %s and %s; their logs are in %s.\n", setup::kCollectorAgentLabel,
+              setup::kProxyAgentLabel, paths.logs_dir.c_str());
+  const passwd* user = ::getpwuid(::getuid());
+  const fs::path managed = fs::path("/Library/Managed Preferences") / (user != nullptr ? user->pw_name : "") /
+                           "com.anthropic.claudefordesktop.plist";
+  if (user != nullptr && fs::exists(managed)) {
+    std::puts("Claude's proxy profile is already installed. Quit Claude (Cmd-Q) and start it again.");
+  } else {
+    std::printf("Last step: open \"%s\", approve it in System Settings > General > Device Management,\n",
+                paths.profile_file.c_str());
+    std::puts("then quit Claude (Cmd-Q) and start it again.");
+  }
+  std::printf("To remove everything: %s uninstall\n", (paths.bin_dir / "llmfw-setup").c_str());
+  return kExitOk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -240,6 +356,9 @@ int main(int argc, char** argv) {
     }
     if (command == "untrust") {
       return untrust(argc, argv);
+    }
+    if (command == "install") {
+      return install(argc, argv);
     }
     return usage();
   } catch (const std::exception& e) {

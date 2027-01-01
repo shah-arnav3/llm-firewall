@@ -190,8 +190,13 @@ if (LLMFW_BUILD_TESTS)
   # trust and untrust change the real Keychain, so only their refusals are tested.
   add_test(NAME llmfw-setup.trust-missing-config COMMAND llmfw-setup trust --config /nonexistent/llm-firewall.yaml)
   add_test(NAME llmfw-setup.untrust-bad-argument COMMAND llmfw-setup untrust --all)
+  # install changes the real Keychain and launchd too, so only refusals that stop in
+  # its preflight, before any change, are tested here.
+  add_test(NAME llmfw-setup.install-bad-argument COMMAND llmfw-setup install --all)
+  add_test(NAME llmfw-setup.install-missing-build COMMAND llmfw-setup install --repo /nonexistent)
   set_tests_properties(llmfw-setup.bad-command llmfw-setup.missing-config
                        llmfw-setup.trust-missing-config llmfw-setup.untrust-bad-argument
+                       llmfw-setup.install-bad-argument llmfw-setup.install-missing-build
     PROPERTIES WILL_FAIL TRUE ENVIRONMENT "HOME=${LLMFW_FAKE_HOME}")
   set(LLMFW_FAKE_PROFILE ${CMAKE_CURRENT_BINARY_DIR}/test-profile.mobileconfig)
   add_test(NAME llmfw-setup.profile

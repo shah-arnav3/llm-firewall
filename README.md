@@ -350,28 +350,40 @@ The full list is in `collector/.../coverage/CoverageMetric.java`.
 
 ## Setup: what it changes on your Mac
 
-> Not yet runnable. This describes the intended behavior of `llmfw-setup install`.
+Build the proxy and the collector first (see [Build and test](#build-and-test)),
+then run `proxy/build/llmfw-setup install` from the repository. `--repo <dir>` points it
+at the repository from elsewhere.
 
-1. **Preflight.** Checks the macOS version, `/Applications/Claude.app`, Java 21, that
-   the socket path length is ≤ 103 bytes, and that port 18443 is free. It changes
-   nothing if any check fails.
+1. **Preflight.** It refuses, changing nothing, if an install manifest already exists,
+   a build output or template is missing, no Java 21 is installed
+   (`/usr/libexec/java_home -v 21`), the config is invalid (including a socket path over
+   macOS's 103 bytes), or something already listens on the proxy's port.
 2. **Creates directories** (0700): `~/Library/Application Support/llm-firewall/`
-   (with `certs/`, `run/`, `models/` and `bin/` inside) and `~/Library/Logs/llm-firewall/`.
-3. **Writes** `llm-firewall.yaml` (from `config/`, and never overwrites your edits).
-4. **Certificates:** generates the CA, issues the leaf, writes the leaf key (0600),
-   destroys the CA key, writes the CA certificate, and **adds the CA to your login
-   Keychain as trusted** (macOS asks you to confirm).
-5. **Writes the Claude profile**, a `.mobileconfig` that sets only
-   `egressProxyPacUrl` (what `llmfw-setup profile` does today), and opens it. **You
-   approve it** in System Settings > General > Device Management, then restart Claude.
-6. **Installs two LaunchAgents**, `~/Library/LaunchAgents/dev.llmfirewall.proxy.plist`
-   and `dev.llmfirewall.collector.plist`, and loads them (`launchctl bootstrap gui/<uid>`).
-7. **Writes `install-manifest.json`**, a list of everything above, which uninstall uses.
+   (with `certs/`, `run/`, `models/` and `bin/` inside), `~/Library/Logs/llm-firewall/`,
+   and `~/Library/LaunchAgents/` if it is missing.
+3. **Writes** `llm-firewall.yaml` from `config/` with `proxy.mode: full` and
+   `proxy.decrypt: true`. An existing config is never overwritten; you are warned if it
+   leaves analysis off.
+4. **Certificates.** If the certificates in `certs/` already belong to a CA your login
+   Keychain trusts, it adopts them. Otherwise it generates the CA, issues the leaf,
+   writes the leaf key (0600), destroys the CA key, writes the CA certificate, and
+   **adds the CA to your login Keychain as trusted** (macOS asks you to confirm).
+5. **Copies** `llmfw-proxy`, `llmfw-setup` and the collector into `bin/`, so uninstall
+   works without the repository.
+6. **Writes the Claude profile**, a `.mobileconfig` that sets only `egressProxyPacUrl`
+   (what `llmfw-setup profile` does), unless one is already there. **You install it**:
+   open it, approve it in System Settings > General > Device Management, then restart
+   Claude.
+7. **Installs two LaunchAgents**, `~/Library/LaunchAgents/dev.llmfirewall.collector.plist`
+   and `dev.llmfirewall.proxy.plist`, and loads them (`launchctl bootstrap gui/<uid>`).
+
+Every change is recorded in `install-manifest.json` as it is made, which uninstall
+uses. If any step fails, the changes made so far are undone.
 
 It does **not** change system proxy settings, browser settings, any other app's
 settings, the system keychain, or anything that needs `sudo`. The only setting of
-Claude's it changes is `egressProxyPacUrl`, through the profile you approve. Models (`*.onnx`) are placed in
-`models/` separately.
+Claude's it changes is `egressProxyPacUrl`, through the profile you approve. Models
+(`*.onnx`) are placed in `models/` separately.
 
 ## Uninstall
 
@@ -470,8 +482,8 @@ the collector is not running, those records are dropped and counted
 (`captures_dropped_ipc_unavailable`).
 `llmfw-setup profile` writes the configuration profile that points Claude at it, and
 `llmfw-setup certs` creates the certificates that decryption will use, and
-`llmfw-setup trust` trusts the CA in the login Keychain. Installing (LaunchAgents) is
-not built yet.
+`llmfw-setup trust` trusts the CA in the login Keychain. `llmfw-setup install` does all
+of it at once and adds the LaunchAgents (see [Setup](#setup-what-it-changes-on-your-mac)).
 
 Prerequisites (macOS, Apple Clang 15 or newer, C++20):
 
