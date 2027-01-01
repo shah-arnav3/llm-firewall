@@ -6,8 +6,10 @@
 #include <regex>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 #include "llmfw/fs_util.hpp"
+#include "llmfw/setup_process.hpp"
 
 namespace llmfw::setup {
 namespace {
@@ -110,6 +112,25 @@ std::string renderTemplate(std::string text, const std::vector<std::pair<std::st
     throw std::invalid_argument("template token " + left.str() + " has no value");
   }
   return text;
+}
+
+LaunchAgents::LaunchAgents(std::filesystem::path launchctl, uid_t uid)
+    : launchctl_(std::move(launchctl)), domain_("gui/" + std::to_string(uid)) {}
+
+void LaunchAgents::bootstrap(const std::filesystem::path& plist) const {
+  runTool(launchctl_, {"bootstrap", domain_, plist.string()});
+}
+
+bool LaunchAgents::bootout(const std::string& label) const {
+  if (!isLoaded(label)) {
+    return false;
+  }
+  runTool(launchctl_, {"bootout", domain_ + "/" + label});
+  return true;
+}
+
+bool LaunchAgents::isLoaded(const std::string& label) const {
+  return runToolStatus(launchctl_, {"print", domain_ + "/" + label}, ToolOutput::kDiscard) == 0;
 }
 
 }  // namespace llmfw::setup

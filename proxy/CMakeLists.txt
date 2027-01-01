@@ -110,6 +110,7 @@ add_library(llmfw_setup_core STATIC
   src/setup_keychain.cpp
   src/setup_leaf.cpp
   src/setup_paths.cpp
+  src/setup_process.cpp
   src/setup_profile.cpp
   src/setup_x509.cpp)
 target_include_directories(llmfw_setup_core PUBLIC include)

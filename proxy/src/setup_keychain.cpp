@@ -2,17 +2,13 @@
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <pwd.h>
-#include <spawn.h>
 #include <unistd.h>
-#include <sys/wait.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
@@ -24,8 +20,7 @@
 
 #include "llmfw/openssl_ptr.hpp"
 #include "llmfw/setup_ca.hpp"
-
-extern char** environ;
+#include "llmfw/setup_process.hpp"
 
 namespace llmfw::setup {
 
@@ -140,36 +135,6 @@ int countCopies(const std::string& sha256_fingerprint) {
   return copies;
 }
 
-/// Runs the tool with `args`, without a shell, sharing this process's stdout and
-/// stderr so its messages reach the user. @throws std::runtime_error unless it exits 0.
-void run(const std::filesystem::path& tool, const std::vector<std::string>& args) {
-  std::vector<char*> argv;
-  std::string program = tool.string();
-  argv.push_back(program.data());
-  std::vector<std::string> owned(args);
-  for (std::string& arg : owned) {
-    argv.push_back(arg.data());
-  }
-  argv.push_back(nullptr);
-
-  pid_t pid = 0;
-  const int spawned = ::posix_spawn(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ);
-  if (spawned != 0) {
-    throw std::runtime_error("cannot run " + program + ": " + std::strerror(spawned));
-  }
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) {
-      throw std::runtime_error("cannot wait for " + program + ": " + std::strerror(errno));
-    }
-  }
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    const std::string how = WIFEXITED(status) ? "exited with " + std::to_string(WEXITSTATUS(status))
-                                              : "was killed by signal " + std::to_string(WTERMSIG(status));
-    throw std::runtime_error(program + " " + args.front() + " " + how);
-  }
-}
-
 }  // namespace
 
 KeychainTrust::KeychainTrust(std::filesystem::path security_tool, std::filesystem::path keychain)
@@ -193,7 +158,7 @@ void KeychainTrust::trustCa(const std::filesystem::path& certificate_file) {
   const std::string fingerprint = sha256Fingerprint(*cert);
   const bool was_present = countCopies(fingerprint) > 0;
   try {
-    run(security_tool_,
+    runTool(security_tool_,
         {"add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k", keychain_.string(), certificate_file.string()});
     if (countCopies(fingerprint) == 0) {
       throw std::runtime_error("the CA was trusted but is not in any keychain (" + keychain_.string() + ")");
@@ -203,7 +168,7 @@ void KeychainTrust::trustCa(const std::filesystem::path& certificate_file) {
     // leave an untrusted copy behind.
     if (!was_present && countCopies(fingerprint) > 0) {
       try {
-        run(security_tool_, {"delete-certificate", "-Z", sha1Hex(*cert)});
+        runTool(security_tool_, {"delete-certificate", "-Z", sha1Hex(*cert)});
       } catch (const std::runtime_error&) {
         // The trust failure is the error to report; untrust can still remove the copy.
       }
@@ -236,7 +201,7 @@ bool KeychainTrust::untrustCa(const std::string& sha256_fingerprint) {
   }
   // Each run deletes the first copy in the search list.
   for (int i = 0; i < copies; ++i) {
-    run(security_tool_, {"delete-certificate", "-Z", sha1, "-t"});
+    runTool(security_tool_, {"delete-certificate", "-Z", sha1, "-t"});
   }
   return copies > 0;
 }
