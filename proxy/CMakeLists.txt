@@ -12,6 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(LLMFW_BUILD_TESTS "Build GoogleTest unit tests" ON)
 option(LLMFW_SANITIZE    "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+option(LLMFW_FUZZ        "Build the fuzz targets in fuzz/" OFF)
 
 # Dependencies come from Homebrew (see README). vcpkg.json lists the same packages for a vcpkg build.
 find_package(Boost 1.83 REQUIRED CONFIG COMPONENTS headers)  # Asio is header-only
@@ -234,4 +235,41 @@ if (LLMFW_BUILD_TESTS)
     PASS_REGULAR_EXPRESSION "SHA-256 fingerprint: [0-9a-f]+"
     FIXTURES_REQUIRED written-certs
     DEPENDS "llmfw-setup.certs-refuses-existing;llmfw-setup.certs-verify;llmfw-setup.certs-key-mode")
+endif()
+
+# Fuzz targets. With a clang that has libFuzzer (Homebrew's LLVM) they are
+# coverage-guided. Apple clang lacks it, so fuzz/standalone_driver.cpp replays the
+# corpus and runs random mutations instead. Combine with LLMFW_SANITIZE so memory
+# errors stop a run. Each target also runs as a short ctest over its seed corpus.
+if (LLMFW_FUZZ)
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=fuzzer)
+  check_cxx_source_compiles([[
+    #include <cstddef>
+    #include <cstdint>
+    extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t*, std::size_t) { return 0; }
+  ]] LLMFW_HAVE_LIBFUZZER)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if (LLMFW_HAVE_LIBFUZZER)
+    target_compile_options(llmfw_core PRIVATE -fsanitize=fuzzer-no-link)
+  endif()
+  set(LLMFW_FUZZ_RUNS 20000 CACHE STRING "Mutations each fuzz ctest runs")
+  foreach (target fuzz_proxy_request fuzz_websocket_frames)
+    add_executable(${target} fuzz/${target}.cpp)
+    target_link_libraries(${target} PRIVATE llmfw_core)
+    if (LLMFW_HAVE_LIBFUZZER)
+      target_compile_options(${target} PRIVATE -fsanitize=fuzzer)
+      target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+    else()
+      target_sources(${target} PRIVATE fuzz/standalone_driver.cpp)
+    endif()
+    if (LLMFW_BUILD_TESTS)
+      # libFuzzer adds the inputs it finds to the first directory, so that one is in
+      # the build tree and the committed seeds stay unchanged.
+      set(found ${CMAKE_CURRENT_BINARY_DIR}/fuzz-found/${target})
+      file(MAKE_DIRECTORY ${found})
+      add_test(NAME fuzz.${target}
+        COMMAND ${target} -runs=${LLMFW_FUZZ_RUNS} -seed=1 ${found} ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/${target})
+    endif()
+  endforeach()
 endif()

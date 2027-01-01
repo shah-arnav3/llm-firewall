@@ -500,6 +500,21 @@ cmake --build proxy/build-asan
 ctest --test-dir proxy/build-asan --output-on-failure
 ```
 
+With the fuzz targets in `proxy/fuzz/` as well (parsers that read untrusted bytes):
+
+```sh
+cmake -S proxy -B proxy/build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLLMFW_SANITIZE=ON -DLLMFW_FUZZ=ON -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+cmake --build proxy/build-fuzz
+ctest --test-dir proxy/build-fuzz -R '^fuzz\.' --output-on-failure
+proxy/build-fuzz/fuzz_websocket_frames -runs=1000000 -seed=7 proxy/fuzz/corpus/fuzz_websocket_frames
+```
+
+Apple's clang has no libFuzzer, so each target is linked with a small driver that
+replays the seed corpus and then runs `-runs` random mutations of it, seeded by
+`-seed` so a crash can be repeated. With Homebrew's LLVM as the compiler
+(`-DCMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++"`), the same targets are
+built as coverage-guided libFuzzer binaries and take the same flags.
+
 ### The collector
 
 So far the collector receives the proxy's records on its socket, decodes and parses
