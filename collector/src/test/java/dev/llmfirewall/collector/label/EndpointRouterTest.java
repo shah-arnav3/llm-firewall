@@ -48,6 +48,7 @@ class EndpointRouterTest {
     void routesTheEventLogOnBothHosts() {
         assertEquals("telemetry", router.route("claude.ai", "POST", "/api/event_logging/v2/batch").name());
         assertEquals("telemetry", router.route("api.anthropic.com", "POST", "/api/event_logging/v2/batch").name());
+        assertEquals("telemetry", router.route("claude.ai", "POST", "/api/v2/rum?ddsource=browser").name());
         assertFalse(router.route("evil.example", "POST", "/api/event_logging/v2/batch").known());
     }
 

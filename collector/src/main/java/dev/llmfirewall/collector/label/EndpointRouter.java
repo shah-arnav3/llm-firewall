@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
  *  POST api.anthropic.com /v1/messages                                                   messages_api
  *  POST claude.ai         /api/event_logging/v2/batch                                    telemetry
  *  POST api.anthropic.com /api/event_logging/v2/batch                                    telemetry
+ *  POST claude.ai         /api/v2/rum  (the app's browser monitoring, sent on to Datadog) telemetry
  *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PerformAction   perform_action
  *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/PrepareSend     prepare_send
  *  POST claude.ai         /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline  stream_timeline
@@ -46,6 +47,7 @@ public final class EndpointRouter {
         route("messages_api", "api.anthropic.com", "POST", "/v1/messages"),
         route("telemetry", "claude.ai", "POST", "/api/event_logging/v2/batch"),
         route("telemetry", "api.anthropic.com", "POST", "/api/event_logging/v2/batch"),
+        route("telemetry", "claude.ai", "POST", "/api/v2/rum"),
         route("perform_action", "claude.ai", "POST", CONVERSATION_RPC + "PerformAction"),
         route("prepare_send", "claude.ai", "POST", CONVERSATION_RPC + "PrepareSend"),
         route("stream_timeline", "claude.ai", "POST", CONVERSATION_RPC + "StreamTimeline"));

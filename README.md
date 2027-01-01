@@ -275,8 +275,9 @@ request is how text enters the context: a response that holds a conversation's h
 or the app's own configuration either gets re-sent (and scanned then) or never reaches
 the model. Web-search and other server tool results are the exception, scanned in the
 response, because the server adds them to the context itself. The apps' own usage
-events (`/api/event_logging`, labeled `TELEMETRY`) go to Anthropic's logs, never to a
-model, so they get PII scans only.
+events and browser monitoring (`/api/event_logging` and `/api/v2/rum`, labeled
+`TELEMETRY`) go to Anthropic's logs and monitoring, never to a model, so they get PII
+scans only.
 
 **Why injection is never scanned on `USER_TYPED`:** you are the principal. Text you
 type is by definition your instruction, not an injection, and scanning it would bury
